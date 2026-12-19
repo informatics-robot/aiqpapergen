@@ -81,7 +81,12 @@ def read_uploaded_file(file_obj) -> str:
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if len(text) < 80:
         raise ValueError("Very little text could be extracted. The PDF may be scanned/image-only; use a text-based PDF or OCR it first.")
-    return text[:60000]
+    # Keep the request small enough for Groq on-demand token-per-minute limits.
+    # Approx. 4,000–5,000 input tokens for typical English source text.
+    max_chars = 16000
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n\n[NOTE: Source text shortened to fit model request limits.]"
+    return text
 
 
 def get_api_key(user_key: str = "") -> str:
@@ -178,7 +183,8 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
             {"role": "system", "content": "You create reliable examination papers and return strict JSON."},
             {"role": "user", "content": prompt},
         ],
-        temperature=0.35,
+        temperature=0.25,
+        max_tokens=2500,
         response_format={"type": "json_object"},
     )
     paper = extract_json(response.choices[0].message.content or "")
@@ -289,7 +295,7 @@ def run_gradio():
           <p style="margin:0;color:#64748b">{ADDRESS} · AI Question Paper Generator</p>
         </div>
         """)
-        gr.Markdown("Upload a **PDF or Word (.docx)** chapter/notes, set the paper pattern, and generate a printable question paper.")
+        gr.Markdown("Upload a **PDF or Word (.docx)** chapter/notes, set the paper pattern, and generate a printable question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
         with gr.Row():
             source = gr.File(label="Study material (PDF or DOCX)", file_types=[".pdf", ".docx"], type="filepath")
             with gr.Column():
@@ -337,7 +343,7 @@ def run_streamlit():
     <div class="inst-sub">{ADDRESS} · AI Question Paper Generator</div>
     <hr>
     """, unsafe_allow_html=True)
-    st.write("Upload course material, define the paper pattern, and generate a downloadable PDF question paper.")
+    st.write("Upload course material, define the paper pattern, and generate a downloadable PDF question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
     with st.sidebar:
         st.header("AI configuration")
         api_key = st.text_input("Groq API key", type="password", help="Alternatively configure GROQ_API_KEY in Streamlit secrets.")
