@@ -22,6 +22,7 @@ from typing import Optional
 import gradio as gr
 import streamlit as st
 from openai import OpenAI
+from json_repair import repair_json
 from pypdf import PdfReader
 from docx import Document as DocxDocument
 from reportlab.lib import colors
@@ -199,9 +200,21 @@ def extract_json(raw: str) -> dict:
                         except json.JSONDecodeError:
                             break
 
+    # Last-resort repair for common model formatting mistakes such as trailing
+    # commas, unquoted keys, or a missing closing brace. This does not invent
+    # missing questions; the structure is validated after parsing.
+    try:
+        repaired = repair_json(raw, return_objects=True)
+        if isinstance(repaired, dict):
+            return repaired
+    except Exception:
+        pass
+
+    preview = raw[:500].replace("\n", " ")
     raise ValueError(
-        "The AI returned malformed JSON. Please click Generate again. "
-        "If the error repeats, try a smaller question count or another supported model."
+        "The AI response could not be read as complete JSON. This can happen "
+        "when the model stops before finishing the paper. Try fewer questions, "
+        "or select another model. Response preview: " + preview
     )
 
 
@@ -226,17 +239,33 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
             {"role": "system", "content": "You create reliable examination papers and return strict JSON."},
             {"role": "user", "content": prompt},
         ],
-        temperature=0.25,
-        max_tokens=2500,
+        temperature=0.15,
+        # A larger completion budget reduces incomplete JSON for full papers.
+        max_tokens=3500,
     )
-    paper = extract_json(response.choices[0].message.content or "")
+    choice = response.choices[0]
+    if getattr(choice, "finish_reason", None) == "length":
+        raise ValueError(
+            "The model reached its output limit before finishing the question paper. "
+            "Reduce the number of questions or choose a model with a larger output limit."
+        )
+    paper = extract_json(choice.message.content or "")
     required = ["section_a", "section_b", "section_c"]
     if any(k not in paper for k in required):
         raise ValueError("The AI response is missing one or more question sections. Please generate again.")
     if not all(isinstance(paper[k], list) for k in required):
         raise ValueError("The AI returned an unexpected question-section format. Please generate again.")
+    expected = {"section_a": int(mcq_count), "section_b": int(short_count), "section_c": int(long_count)}
+    for section, wanted in expected.items():
+        if len(paper[section]) != wanted:
+            raise ValueError(
+                f"The model returned {len(paper[section])} questions for {section.replace('_', ' ').title()}, "
+                f"but {wanted} were requested. Try a smaller question count or another model."
+            )
     for item in paper["section_a"]:
-        if not isinstance(item, dict) or "question" not in item or not isinstance(item.get("options"), dict):
+        if (not isinstance(item, dict) or "question" not in item
+                or not isinstance(item.get("options"), dict)
+                or any(k not in item["options"] for k in ["A", "B", "C", "D"])):
             raise ValueError("The AI returned an invalid MCQ format. Please generate again.")
     paper["_config"] = {
         "mcq_count": int(mcq_count), "mcq_marks": float(mcq_marks),
