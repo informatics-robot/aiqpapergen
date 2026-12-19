@@ -6,8 +6,7 @@ One codebase, two interfaces:
   Colab / Gradio:  !python app.py --gradio
   Streamlit:       streamlit run app.py
 
-Requires: gradio streamlit openai json_repair pypdf python-docx reportlab pymupdf
-(pymupdf renders the on-screen PDF preview).
+Requires: see requirements.txt (pymupdf renders the on-screen PDF preview).
 
 Configure GROQ_API_KEY (and optionally GROQ_MODEL) in your environment
 or Streamlit secrets.
@@ -622,41 +621,45 @@ def create_pdf(paper: dict) -> str:
     return out_path
 
 
-PREVIEW_HELP = ("Preview needs the PyMuPDF package. Install it with: pip install pymupdf "
-                "(in Colab: !pip install pymupdf), then restart the app. "
+PREVIEW_HELP = ("Preview needs the PyMuPDF package. Add 'pymupdf' to requirements.txt "
+                "(or run: pip install pymupdf) and restart the app. "
                 "You can still download the PDF.")
 
 
-def _load_pdf_renderer():
-    """Import PyMuPDF; install it automatically once if it is missing."""
+def _import_or_install(module: str, package: str):
+    """Import a module; if missing, try a one-time pip install, then import again."""
     import importlib
     import subprocess
-    for attempt in range(2):
-        for name in ("pymupdf", "fitz"):
-            try:
-                return importlib.import_module(name)
-            except ImportError:
-                pass
-        if attempt == 0:
-            try:
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pymupdf"],
-                               check=True, timeout=240)
-                importlib.invalidate_caches()
-            except Exception:
-                break
-    return None
+    try:
+        return importlib.import_module(module)
+    except ImportError:
+        pass
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", package],
+                       check=True, timeout=240)
+        importlib.invalidate_caches()
+        return importlib.import_module(module)
+    except Exception:
+        return None
 
 
 def pdf_to_page_images(pdf_path: str, dpi: int = 110) -> list:
-    """Render each PDF page to PNG bytes so the exact paper can be previewed."""
-    renderer = _load_pdf_renderer()
-    if renderer is None:
-        return []
-    images = []
-    with renderer.open(pdf_path) as pdf:
+    """Render each PDF page to PNG bytes (PyMuPDF first, pypdfium2 as a backup)."""
+    fitz_mod = _import_or_install("pymupdf", "pymupdf")
+    if fitz_mod is not None:
+        with fitz_mod.open(pdf_path) as pdf:
+            return [page.get_pixmap(dpi=dpi).tobytes("png") for page in pdf]
+    pdfium = _import_or_install("pypdfium2", "pypdfium2")
+    if pdfium is not None:
+        import io
+        pdf = pdfium.PdfDocument(pdf_path)
+        images = []
         for page in pdf:
-            images.append(page.get_pixmap(dpi=dpi).tobytes("png"))
-    return images
+            buf = io.BytesIO()
+            page.render(scale=dpi / 72).to_pil().save(buf, format="PNG")
+            images.append(buf.getvalue())
+        return images
+    return []
 
 
 def pdf_preview_html(pdf_path: str) -> str:
