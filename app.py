@@ -6,6 +6,9 @@ One codebase, two interfaces:
   Colab / Gradio:  !python app.py --gradio
   Streamlit:       streamlit run app.py
 
+Requires: gradio streamlit openai json_repair pypdf python-docx reportlab pymupdf
+(pymupdf renders the on-screen PDF preview).
+
 Configure GROQ_API_KEY (and optionally GROQ_MODEL) in your environment
 or Streamlit secrets.
 """
@@ -63,6 +66,11 @@ def clean_class_name(name) -> str:
     """Normalise user input so 'Class 8', 'class-8' and '8' all become '8'."""
     name = re.sub(r"\s+", " ", str(name or "").strip())
     return re.sub(r"^class\s*[:\-]?\s*", "", name, flags=re.I).strip()
+
+
+def passing_marks(total: float) -> int:
+    """40% of total marks, rounded to the nearest whole mark (0.5 rounds up)."""
+    return int(total * 0.4 + 0.5)
 
 
 def paper_title(cfg: dict) -> str:
@@ -309,7 +317,9 @@ def paper_to_text(paper: dict) -> str:
     lines = [INSTITUTE, ADDRESS, CONTACT_LINE, "", paper_title(cfg).upper(),
              f"Teacher Name: {cfg.get('teacher_name') or '________________'}",
              f"Subject: {cfg.get('subject_name') or '________________'}",
-             f"Class: {cfg.get('class_name', '')}", "",
+             f"Class: {cfg.get('class_name', '')}",
+             f"Total Marks: {cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks'] + cfg['long_count']*cfg['long_marks']:g}"
+             f"   |   Passing Marks (40%): {passing_marks(cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks'] + cfg['long_count']*cfg['long_marks'])}", "",
              f"SECTION A — MCQs ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {cfg['mcq_count']*cfg['mcq_marks']:g} marks)",
              f"Note: Attempt all questions. Choose the single correct option for each question; each carries {cfg['mcq_marks']:g} mark(s)."]
     for i, q in enumerate(paper.get("section_a", []), 1):
@@ -456,12 +466,14 @@ def create_pdf(paper: dict) -> str:
     ]))
     total_marks = (cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks']
                    + cfg['long_count']*cfg['long_marks'])
+    pass_marks = passing_marks(total_marks)
     story += [
         identity_table,
         Spacer(1, 7),
         Paragraph(
             f"<b>Class:</b> {escape(cfg.get('class_name', ''))}"
-            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Total Marks:</b> {total_marks:g}",
+            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Total Marks:</b> {total_marks:g}"
+            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Passing Marks (40%):</b> {pass_marks}",
             styles["SmallInfo"]
         ),
     ]
@@ -590,6 +602,41 @@ def create_pdf(paper: dict) -> str:
     return out_path
 
 
+def pdf_to_page_images(pdf_path: str, dpi: int = 110) -> list:
+    """Render each PDF page to PNG bytes so the exact paper can be previewed."""
+    try:
+        import pymupdf as fitz_mod
+    except ImportError:
+        try:
+            import fitz as fitz_mod
+        except ImportError:
+            return []
+    images = []
+    with fitz_mod.open(pdf_path) as pdf:
+        for page in pdf:
+            images.append(page.get_pixmap(dpi=dpi).tobytes("png"))
+    return images
+
+
+def pdf_preview_html(pdf_path: str) -> str:
+    """Scrollable HTML preview showing every page of the generated PDF."""
+    pages = pdf_to_page_images(pdf_path)
+    if pages:
+        imgs = "".join(
+            f'<img src="data:image/png;base64,{base64.b64encode(b).decode("ascii")}" '
+            f'alt="Page {i}" style="width:100%;max-width:794px;display:block;margin:0 auto 18px;'
+            f'background:#fff;box-shadow:0 6px 22px rgba(15,44,67,.25);border-radius:2px">'
+            for i, b in enumerate(pages, 1))
+    else:  # pymupdf missing: fall back to the browser's own PDF viewer
+        with open(pdf_path, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        imgs = (f'<iframe src="data:application/pdf;base64,{b64}" '
+                f'style="width:100%;height:900px;border:0"></iframe>')
+    return ('<div style="max-height:820px;overflow-y:auto;padding:20px 12px;'
+            'background:linear-gradient(160deg,#cfd9e0,#b9c8d3);border-radius:14px">'
+            f'{imgs}</div>')
+
+
 def run_gradio():
     with gr.Blocks(
         title="International PakAngels Institute of AI | Question Paper Generator",
@@ -644,7 +691,8 @@ def run_gradio():
             long_m = gr.Number(label="Marks per long question", value=5, minimum=0)
         generate = gr.Button("Generate Question Paper", variant="primary")
         status = gr.Markdown()
-        preview = gr.Textbox(label="Generated question paper (preview)", lines=24)
+        gr.Markdown("### Question paper preview")
+        preview = gr.HTML()
         pdf_file = gr.File(label="Download question paper PDF")
         def go(f, key, a, m, sn, sm, ln, lm, mod, ins, cls, teacher, subj):
             try:
@@ -652,7 +700,7 @@ def run_gradio():
                                                 int(ln), float(lm), key, mod, ins,
                                                 cls, teacher, subj)
                 pdf = create_pdf(paper)
-                return "Question paper generated successfully.", paper_to_text(paper), pdf
+                return "Question paper generated successfully.", pdf_preview_html(pdf), pdf
             except Exception as e:
                 return f"**Error:** {e}", "", None
         generate.click(go, [source, api_key, mcq_n, mcq_m, short_n, short_m, long_n, long_m, model, extra,
@@ -723,7 +771,7 @@ def run_streamlit():
         long_m = st.number_input("Marks per long question", min_value=0.0, value=5.0, step=0.5)
 
     total = mcq_n*mcq_m + short_n*short_m + long_n*long_m
-    st.info(f"Total questions: {mcq_n + short_n + long_n}  |  Total marks: {total:g}")
+    st.info(f"Total questions: {mcq_n + short_n + long_n}  |  Total marks: {total:g}  |  Passing marks (40%): {passing_marks(total)}")
     if st.button("Generate Question Paper", type="primary", disabled=uploaded is None):
         try:
             with st.spinner("Reading study material and generating questions..."):
@@ -745,17 +793,31 @@ def run_streamlit():
             st.session_state["paper_text"] = paper_to_text(paper)
             with open(pdf_path, "rb") as f:
                 st.session_state["paper_pdf"] = f.read()
+            st.session_state["paper_pages"] = pdf_to_page_images(pdf_path)
             st.success("Question paper generated.")
         except Exception as e:
             st.error(str(e))
 
     if "paper_text" in st.session_state:
         st.subheader("Question paper preview")
-        st.text_area("Preview", st.session_state["paper_text"], height=520)
-        st.download_button("Download question paper (PDF)", data=st.session_state["paper_pdf"],
-                           file_name="PakAngels_AI_Question_Paper.pdf", mime="application/pdf")
-        st.download_button("Download editable text copy", data=st.session_state["paper_text"],
-                           file_name="PakAngels_AI_Question_Paper.txt", mime="text/plain")
+        d1, d2, _ = st.columns([1, 1, 2])
+        with d1:
+            st.download_button("Download question paper (PDF)", data=st.session_state["paper_pdf"],
+                               file_name="PakAngels_AI_Question_Paper.pdf", mime="application/pdf")
+        with d2:
+            st.download_button("Download editable text copy", data=st.session_state["paper_text"],
+                               file_name="PakAngels_AI_Question_Paper.txt", mime="text/plain")
+        pages = st.session_state.get("paper_pages") or []
+        if pages:
+            st.caption("This is the exact PDF you will download.")
+            _, mid, _ = st.columns([1, 3, 1])
+            with mid:
+                for img in pages:
+                    st.image(img, width=780)
+        else:
+            b64 = base64.b64encode(st.session_state["paper_pdf"]).decode("ascii")
+            st.markdown(f'<iframe src="data:application/pdf;base64,{b64}" width="100%" '
+                        f'height="900" style="border:0"></iframe>', unsafe_allow_html=True)
 
 
 if __name__ == "__main__":
