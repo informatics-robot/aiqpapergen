@@ -67,21 +67,9 @@ def clean_class_name(name) -> str:
     return re.sub(r"^class\s*[:\-]?\s*", "", name, flags=re.I).strip()
 
 
-SHORT_COMPULSORY_PCT = 0.80   # share of short questions students must attempt
-LONG_COMPULSORY_PCT = 0.65    # share of long questions students must attempt
-
-
-def compulsory_count(n: int, pct: float) -> int:
-    """Questions to attempt: pct of n, rounded to nearest whole (0.5 up), at least 1, at most n."""
-    n = int(n)
-    if n <= 0:
-        return 0
-    return min(n, max(1, int(n * pct + 0.5)))
-
-
 def paper_total(cfg: dict) -> float:
     """Total marks count only the questions students are required to attempt."""
-    return (cfg["mcq_count"] * cfg["mcq_marks"]
+    return (cfg["mcq_attempt"] * cfg["mcq_marks"]
             + cfg["short_attempt"] * cfg["short_marks"]
             + cfg["long_attempt"] * cfg["long_marks"])
 
@@ -271,19 +259,30 @@ def extract_json(raw: str) -> dict:
 def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
                             short_marks, long_count, long_marks,
                             api_key="", model=DEFAULT_MODEL, extra_instructions="",
-                            class_name="", teacher_name="", subject_name=""):
+                            class_name="", teacher_name="", subject_name="",
+                            mcq_attempt=None, short_attempt=None, long_attempt=None):
     class_name = clean_class_name(class_name)
     if not class_name:
         raise ValueError("Please enter the class name (for example: 8 or Eight).")
     teacher_name = (teacher_name or "").strip()
     subject_name = (subject_name or "").strip()
-    source = read_uploaded_file(file_obj)
     counts = [int(mcq_count), int(short_count), int(long_count)]
     if any(n < 0 for n in counts) or sum(counts) == 0:
         raise ValueError("Enter non-negative question counts, with at least one question overall.")
+    attempts = []
+    for label, count, att in (("Section A", counts[0], mcq_attempt),
+                              ("Section B", counts[1], short_attempt),
+                              ("Section C", counts[2], long_attempt)):
+        att = count if att is None else int(att)
+        if att > count:
+            raise ValueError(f"{label}: compulsory questions ({att}) cannot exceed the total questions ({count}).")
+        if att < 0 or (count > 0 and att == 0):
+            raise ValueError(f"{label}: compulsory questions must be at least 1 when the section has questions.")
+        attempts.append(att)
     if any(float(x) < 0 for x in [mcq_marks, short_marks, long_marks]):
         raise ValueError("Marks cannot be negative.")
 
+    source = read_uploaded_file(file_obj)
     client = OpenAI(api_key=get_api_key(api_key),
                     base_url="https://api.groq.com/openai/v1")
     prompt = build_prompt(source, counts[0], float(mcq_marks),
@@ -328,8 +327,9 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
         "mcq_count": int(mcq_count), "mcq_marks": float(mcq_marks),
         "short_count": int(short_count), "short_marks": float(short_marks),
         "long_count": int(long_count), "long_marks": float(long_marks),
-        "short_attempt": compulsory_count(short_count, SHORT_COMPULSORY_PCT),
-        "long_attempt": compulsory_count(long_count, LONG_COMPULSORY_PCT),
+        "mcq_attempt": attempts[0],
+        "short_attempt": attempts[1],
+        "long_attempt": attempts[2],
         "class_name": class_name,
         "teacher_name": teacher_name,
         # Subject typed by the teacher wins; otherwise use the AI-inferred one.
@@ -345,8 +345,9 @@ def paper_to_text(paper: dict) -> str:
              f"Subject: {cfg.get('subject_name') or '________________'}",
              f"Class: {cfg.get('class_name', '')}",
              f"Total Marks: {paper_total(cfg):g}   |   Passing Marks (40%): {passing_marks(paper_total(cfg))}", "",
-             f"SECTION A — MCQs ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {cfg['mcq_count']*cfg['mcq_marks']:g} marks)",
-             f"Note: Attempt all questions. Choose the single correct option for each question; each carries {cfg['mcq_marks']:g} mark(s)."]
+             f"SECTION A — MCQs ({cfg['mcq_attempt']} × {cfg['mcq_marks']:g} = {cfg['mcq_attempt']*cfg['mcq_marks']:g} marks)",
+             "Note: " + attempt_note(cfg['mcq_attempt'], cfg['mcq_count'], cfg['mcq_marks'],
+                                     "choose the single correct option for each question.")]
     for i, q in enumerate(paper.get("section_a", []), 1):
         lines.append(f"{i}. {q.get('question','')}")
         for k in ["A", "B", "C", "D"]:
@@ -410,7 +411,7 @@ def create_pdf(paper: dict) -> str:
     doc = SimpleDocTemplate(
         out_path, pagesize=A4,
         rightMargin=right, leftMargin=left,
-        topMargin=36*mm, bottomMargin=19*mm
+        topMargin=33*mm, bottomMargin=16*mm
     )
 
     styles = getSampleStyleSheet()
@@ -430,23 +431,23 @@ def create_pdf(paper: dict) -> str:
         name="ExamTitle", parent=styles["Heading2"],
         fontName="Helvetica-Bold", fontSize=12, leading=15,
         alignment=TA_CENTER, textColor=colors.HexColor("#173B57"),
-        spaceBefore=5, spaceAfter=7
+        spaceBefore=1, spaceAfter=4
     ))
     styles.add(ParagraphStyle(
         name="SectionHeading", parent=styles["Heading2"],
         fontName="Helvetica-Bold", fontSize=10.2, leading=13,
         alignment=TA_CENTER,
         textColor=colors.HexColor("#173B57"),
-        spaceBefore=10, spaceAfter=5
+        spaceBefore=6, spaceAfter=4
     ))
     styles.add(ParagraphStyle(
         name="QuestionText", parent=styles["BodyText"],
-        fontName="Helvetica", fontSize=9.2, leading=13,
-        textColor=colors.HexColor("#202B35"), spaceAfter=3
+        fontName="Helvetica", fontSize=9.2, leading=11.4,
+        textColor=colors.HexColor("#202B35"), spaceAfter=1
     ))
     styles.add(ParagraphStyle(
         name="OptionText", parent=styles["BodyText"],
-        fontName="Helvetica", fontSize=8.5, leading=11,
+        fontName="Helvetica", fontSize=8.5, leading=10,
         textColor=colors.HexColor("#263746")
     ))
     styles.add(ParagraphStyle(
@@ -488,8 +489,8 @@ def create_pdf(paper: dict) -> str:
         ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#F7FAFC")),
         ("LEFTPADDING", (0, 0), (-1, -1), 8),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]))
     total_marks = paper_total(cfg)
     pass_marks = passing_marks(total_marks)
@@ -525,21 +526,21 @@ def create_pdf(paper: dict) -> str:
             ("LEFTPADDING", (0, 0), (-1, -1), 10),
             ("RIGHTPADDING", (0, 0), (-1, -1), 10),
         ]))
-        return [Spacer(1, 5), box, Spacer(1, 7)]
+        return [Spacer(1, 3), box, Spacer(1, 4)]
 
-    a_total = cfg["mcq_count"] * cfg["mcq_marks"]
+    a_total = cfg["mcq_attempt"] * cfg["mcq_marks"]
     b_total = cfg["short_attempt"] * cfg["short_marks"]
     c_total = cfg["long_attempt"] * cfg["long_marks"]
 
-    note_a = (f"Attempt all questions. Choose the single correct option for each question; "
-              f"each carries {cfg['mcq_marks']:g} mark(s).")
+    note_a = attempt_note(cfg["mcq_attempt"], cfg["mcq_count"], cfg["mcq_marks"],
+                          "choose the single correct option for each question.")
     note_b = attempt_note(cfg["short_attempt"], cfg["short_count"], cfg["short_marks"],
                           "answers should be brief and to the point.")
     note_c = attempt_note(cfg["long_attempt"], cfg["long_count"], cfg["long_marks"],
                           "answer in detail with relevant explanation and examples.")
 
     story += section_heading(
-        f"SECTION A — MULTIPLE CHOICE QUESTIONS   ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {a_total:g} marks)"
+        f"SECTION A — MULTIPLE CHOICE QUESTIONS   ({cfg['mcq_attempt']} × {cfg['mcq_marks']:g} = {a_total:g} marks)"
     )
     story += section_note(note_a)
     for i, q in enumerate(paper.get("section_a", []), 1):
@@ -557,10 +558,10 @@ def create_pdf(paper: dict) -> str:
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 3),
             ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
         ]))
-        story.append(KeepTogether([question, option_table, Spacer(1, 5)]))
+        story.append(KeepTogether([question, option_table, Spacer(1, 2)]))
 
     story.append(PageBreak())
     story += section_heading(
@@ -607,7 +608,7 @@ def create_pdf(paper: dict) -> str:
         # Header rule
         canvas.setStrokeColor(colors.HexColor("#2C7894"))
         canvas.setLineWidth(0.9)
-        canvas.line(left, page_h - 30.5*mm, page_w - right, page_h - 30.5*mm)
+        canvas.line(left, page_h - 29.5*mm, page_w - right, page_h - 29.5*mm)
         # Footer
         canvas.setLineWidth(0.65)
         canvas.line(left, 13*mm, page_w - right, 13*mm)
@@ -722,31 +723,44 @@ def run_gradio():
         gr.Markdown("### Paper pattern")
         with gr.Row():
             mcq_n = gr.Number(label="Section A: Number of MCQs", value=10, precision=0, minimum=0)
+            mcq_c = gr.Number(label="Compulsory MCQs", value=10, precision=0, minimum=0, maximum=10)
             mcq_m = gr.Number(label="Marks per MCQ", value=1, minimum=0)
         with gr.Row():
             short_n = gr.Number(label="Section B: Number of short questions", value=7, precision=0, minimum=0)
+            short_c = gr.Number(label="Compulsory short questions", value=6, precision=0, minimum=0, maximum=7)
             short_m = gr.Number(label="Marks per short question", value=2, minimum=0)
         with gr.Row():
             long_n = gr.Number(label="Section C: Number of long questions", value=4, precision=0, minimum=0)
+            long_c = gr.Number(label="Compulsory long questions", value=3, precision=0, minimum=0, maximum=4)
             long_m = gr.Number(label="Marks per long question", value=5, minimum=0)
-        gr.Markdown("Students attempt **80%** of Section B and **65%** of Section C questions "
-                    "(rounded). Total marks count only the questions to be attempted.")
+        gr.Markdown("Compulsory questions cannot exceed the number of questions in that section. "
+                    "Total marks count only the questions to be attempted.")
+
+        def cap(n, c):
+            """Keep 'compulsory' within the section's total question count."""
+            n = int(n or 0)
+            c = int(c or 0)
+            return gr.update(maximum=n, value=min(c, n))
+        for n_box, c_box in ((mcq_n, mcq_c), (short_n, short_c), (long_n, long_c)):
+            n_box.change(cap, [n_box, c_box], c_box)
         generate = gr.Button("Generate Question Paper", variant="primary")
         status = gr.Markdown()
         gr.Markdown("### Question paper preview")
         preview = gr.HTML()
         pdf_file = gr.File(label="Download question paper PDF")
-        def go(f, key, a, m, sn, sm, ln, lm, mod, ins, cls, teacher, subj):
+        def go(f, key, a, m, sn, sm, ln, lm, mod, ins, cls, teacher, subj, ac, sc, lc):
             try:
                 paper = generate_question_paper(f, int(a), float(m), int(sn), float(sm),
                                                 int(ln), float(lm), key, mod, ins,
-                                                cls, teacher, subj)
+                                                cls, teacher, subj,
+                                                int(ac or 0), int(sc or 0), int(lc or 0))
                 pdf = create_pdf(paper)
                 return "Question paper generated successfully.", pdf_preview_html(pdf), pdf
             except Exception as e:
                 return f"**Error:** {e}", "", None
         generate.click(go, [source, api_key, mcq_n, mcq_m, short_n, short_m, long_n, long_m, model, extra,
-                        class_name, teacher_name, subject_name],
+                        class_name, teacher_name, subject_name,
+                        mcq_c, short_c, long_c],
                        [status, preview, pdf_file])
     demo.launch(share=True)
 
@@ -802,21 +816,28 @@ def run_streamlit():
     with c1:
         st.markdown("**Section A — MCQs**")
         mcq_n = st.number_input("Number of MCQs", min_value=0, value=10, step=1)
+        mcq_c = st.number_input("Compulsory MCQs", min_value=0, max_value=int(mcq_n),
+                                value=int(mcq_n), step=1,
+                                help="Cannot exceed the number of MCQs.")
         mcq_m = st.number_input("Marks per MCQ", min_value=0.0, value=1.0, step=0.5)
     with c2:
         st.markdown("**Section B — Short questions**")
         short_n = st.number_input("Number of short questions", min_value=0, value=7, step=1)
+        short_c = st.number_input("Compulsory short questions", min_value=0, max_value=int(short_n),
+                                  value=min(6, int(short_n)), step=1,
+                                  help="Cannot exceed the number of short questions.")
         short_m = st.number_input("Marks per short question", min_value=0.0, value=2.0, step=0.5)
     with c3:
         st.markdown("**Section C — Long questions**")
         long_n = st.number_input("Number of long questions", min_value=0, value=4, step=1)
+        long_c = st.number_input("Compulsory long questions", min_value=0, max_value=int(long_n),
+                                 value=min(3, int(long_n)), step=1,
+                                 help="Cannot exceed the number of long questions.")
         long_m = st.number_input("Marks per long question", min_value=0.0, value=5.0, step=0.5)
 
-    short_k = compulsory_count(short_n, SHORT_COMPULSORY_PCT)
-    long_k = compulsory_count(long_n, LONG_COMPULSORY_PCT)
-    total = mcq_n*mcq_m + short_k*short_m + long_k*long_m
-    st.info(f"Compulsory to attempt: Section B {short_k} of {int(short_n)} (80%)  |  "
-            f"Section C {long_k} of {int(long_n)} (65%)\n\n"
+    total = mcq_c*mcq_m + short_c*short_m + long_c*long_m
+    st.info(f"Compulsory to attempt: Section A {int(mcq_c)} of {int(mcq_n)}  |  "
+            f"Section B {int(short_c)} of {int(short_n)}  |  Section C {int(long_c)} of {int(long_n)}\n\n"
             f"Total marks: {total:g}  |  Passing marks (40%): {passing_marks(total)}")
     if st.button("Generate Question Paper", type="primary", disabled=uploaded is None):
         try:
@@ -829,7 +850,8 @@ def run_streamlit():
                 try:
                     paper = generate_question_paper(temp_input, mcq_n, mcq_m, short_n,
                                                     short_m, long_n, long_m, api_key, model, extra,
-                                                    class_name, teacher_name, subject_name)
+                                                    class_name, teacher_name, subject_name,
+                                                    int(mcq_c), int(short_c), int(long_c))
                     pdf_path = create_pdf(paper)
                 finally:
                     try:
