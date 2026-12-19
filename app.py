@@ -478,13 +478,6 @@ def create_pdf(paper: dict) -> str:
         ),
     ]
 
-    instructions = paper.get("instructions", [])
-    if instructions:
-        story.append(Spacer(1, 4))
-        story.append(Paragraph("<b>Instructions:</b>", styles["SmallInfo"]))
-        for item in instructions:
-            story.append(Paragraph("• " + escape(str(item)), styles["SmallInfo"]))
-
     def section_heading(text):
         # A thin rule directly under every section heading.
         return [
