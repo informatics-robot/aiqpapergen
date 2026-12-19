@@ -18,6 +18,8 @@ import base64
 import json
 import re
 import tempfile
+import time
+import hmac
 from pathlib import Path
 from typing import Optional
 
@@ -46,6 +48,30 @@ PHONE = "051-1234567"
 EMAIL = "pakangels@gmail.com"
 CONTACT_LINE = f"Phone# {PHONE}   |   Email: {EMAIL}"
 DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+
+
+def _credential(name: str, default: str) -> str:
+    """Login credential: environment variable, then Streamlit secrets, else the default."""
+    value = os.getenv(name, "").strip()
+    if not value:
+        try:
+            value = str(st.secrets.get(name, "")).strip()
+        except Exception:
+            value = ""
+    return value or default
+
+
+# Default login is Admin / Admin. Override with APP_USERNAME / APP_PASSWORD
+# (environment variables or Streamlit secrets) before putting the app online.
+APP_USERNAME = _credential("APP_USERNAME", "Admin")
+APP_PASSWORD = _credential("APP_PASSWORD", "Admin")
+
+
+def check_credentials(username, password) -> bool:
+    """Constant-time comparison so the check does not leak timing information."""
+    ok_user = hmac.compare_digest(str(username or "").encode(), APP_USERNAME.encode())
+    ok_pass = hmac.compare_digest(str(password or "").encode(), APP_PASSWORD.encode())
+    return ok_user and ok_pass
 
 # Embedded vector logo: a small neural-network / AI-inspired emblem.
 LOGO_SVG = """
@@ -762,11 +788,83 @@ def run_gradio():
                         class_name, teacher_name, subject_name,
                         mcq_c, short_c, long_c],
                        [status, preview, pdf_file])
-    demo.launch(share=True)
+    demo.launch(
+        share=True,
+        auth=check_credentials,
+        auth_message=f"{INSTITUTE}\nAI Question Paper Generator — authorised access only. "
+                     "Please sign in with your username and password.",
+    )
+
+
+def streamlit_login() -> bool:
+    """Elegant sign-in page. Returns True once the user is authenticated."""
+    if st.session_state.get("authenticated"):
+        return True
+
+    logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
+    st.markdown(f"""
+    <style>
+    .stApp {{background:linear-gradient(135deg,#f8f3ea 0%,#eaf1f5 52%,#d9e6ee 100%);
+             background-attachment:fixed;}}
+    header[data-testid="stHeader"], footer {{background:transparent;visibility:hidden;}}
+    .block-container {{max-width:1180px;padding-top:3.5rem;}}
+    .login-brand {{text-align:center;margin-bottom:18px;}}
+    .login-brand h1 {{color:#173b57;font-size:1.75rem;font-weight:750;margin:10px 0 4px;letter-spacing:.3px;}}
+    .login-brand p {{color:#627789;margin:0;font-size:.92rem;}}
+    .login-rule {{width:64px;height:3px;background:#c19a52;border-radius:3px;margin:12px auto 0;}}
+    div[data-testid="stForm"] {{background:rgba(255,255,255,.94);border:1px solid #dfe6ea;
+             border-radius:20px;padding:30px 30px 22px;
+             box-shadow:0 18px 44px rgba(15,44,67,.16);border-top:4px solid #c19a52;}}
+    div[data-testid="stForm"] h3 {{color:#173b57;text-align:center;margin:0 0 2px;}}
+    .login-sub {{text-align:center;color:#6b7c8a;font-size:.88rem;margin-bottom:14px;}}
+    div[data-testid="stForm"] button[kind="primaryFormSubmit"],
+    div[data-testid="stForm"] button[kind="primary"] {{background:linear-gradient(120deg,#12344d,#1b6685);
+             border:0;border-radius:10px;color:#fff;font-weight:650;padding:.6rem 1rem;}}
+    .login-foot {{text-align:center;color:#7d8c99;font-size:.78rem;margin-top:16px;}}
+    </style>
+    <div class="login-brand">
+      <img src="{logo_uri}" alt="PakAngels AI logo" width="84">
+      <h1>{INSTITUTE}</h1>
+      <p>AI Question Paper Generator</p>
+      <div class="login-rule"></div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    _, mid, _ = st.columns([1, 1.15, 1])
+    with mid:
+        with st.form("login_form", clear_on_submit=False):
+            st.markdown("### Welcome back")
+            st.markdown('<div class="login-sub">Sign in to continue to your workspace</div>',
+                        unsafe_allow_html=True)
+            username = st.text_input("Username", placeholder="Enter your username")
+            password = st.text_input("Password", type="password", placeholder="Enter your password")
+            submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+        if submitted:
+            now = time.time()
+            locked_for = st.session_state.get("lock_until", 0) - now
+            if locked_for > 0:
+                st.error(f"Too many failed attempts. Please wait {int(locked_for) + 1} seconds.")
+            elif check_credentials(username, password):
+                st.session_state["authenticated"] = True
+                st.session_state["login_fails"] = 0
+                st.rerun()
+            else:
+                fails = st.session_state.get("login_fails", 0) + 1
+                st.session_state["login_fails"] = fails
+                if fails >= 5:
+                    st.session_state["lock_until"] = now + 30
+                    st.session_state["login_fails"] = 0
+                    st.error("Too many failed attempts. Please wait 30 seconds and try again.")
+                else:
+                    st.error("Incorrect username or password.")
+        st.markdown('<div class="login-foot">Authorised users only</div>', unsafe_allow_html=True)
+    return False
 
 
 def run_streamlit():
     st.set_page_config(page_title="AI Question Paper Generator", page_icon="🧠", layout="wide")
+    if not streamlit_login():
+        st.stop()
     logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
     st.markdown(f"""
     <style>
@@ -797,6 +895,9 @@ def run_streamlit():
     """, unsafe_allow_html=True)
     st.write("Upload course material, define the paper pattern, and generate a downloadable PDF question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
     with st.sidebar:
+        if st.button("Sign out", use_container_width=True):
+            st.session_state.clear()
+            st.rerun()
         st.header("AI configuration")
         api_key = st.text_input("Groq API key", type="password", help="Alternatively configure GROQ_API_KEY in Streamlit secrets.")
         model = st.text_input("Model name", value=DEFAULT_MODEL)
