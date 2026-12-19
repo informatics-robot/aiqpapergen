@@ -39,7 +39,10 @@ from xml.sax.saxutils import escape
 
 
 INSTITUTE = "International PakAngels Institute of AI"
-ADDRESS = "Islamabad, Pakistan"
+ADDRESS = "Street# 123, Sector Z-10/4, Islamabad, Pakistan"
+PHONE = "051-1234567"
+EMAIL = "pakangels@gmail.com"
+CONTACT_LINE = f"Phone# {PHONE}   |   Email: {EMAIL}"
 DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 # Embedded vector logo: a small neural-network / AI-inspired emblem.
@@ -303,11 +306,12 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
 
 def paper_to_text(paper: dict) -> str:
     cfg = paper["_config"]
-    lines = [INSTITUTE, ADDRESS, "", paper_title(cfg).upper(),
+    lines = [INSTITUTE, ADDRESS, CONTACT_LINE, "", paper_title(cfg).upper(),
              f"Teacher Name: {cfg.get('teacher_name') or '________________'}",
              f"Subject: {cfg.get('subject_name') or '________________'}",
              f"Class: {cfg.get('class_name', '')}", "",
-             f"SECTION A — MCQs ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {cfg['mcq_count']*cfg['mcq_marks']:g} marks)"]
+             f"SECTION A — MCQs ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {cfg['mcq_count']*cfg['mcq_marks']:g} marks)",
+             f"Note: Attempt all questions. Choose the single correct option for each question; each carries {cfg['mcq_marks']:g} mark(s)."]
     for i, q in enumerate(paper.get("section_a", []), 1):
         lines.append(f"{i}. {q.get('question','')}")
         for k in ["A", "B", "C", "D"]:
@@ -369,7 +373,7 @@ def create_pdf(paper: dict) -> str:
     doc = SimpleDocTemplate(
         out_path, pagesize=A4,
         rightMargin=right, leftMargin=left,
-        topMargin=33*mm, bottomMargin=19*mm
+        topMargin=36*mm, bottomMargin=19*mm
     )
 
     styles = getSampleStyleSheet()
@@ -496,6 +500,8 @@ def create_pdf(paper: dict) -> str:
     b_total = cfg["short_count"] * cfg["short_marks"]
     c_total = cfg["long_count"] * cfg["long_marks"]
 
+    note_a = (f"Attempt all questions. Choose the single correct option for each question; "
+              f"each carries {cfg['mcq_marks']:g} mark(s).")
     note_b = (f"Attempt all questions. Each question carries {cfg['short_marks']:g} mark(s); "
               "answers should be brief and to the point.")
     note_c = (f"Attempt all questions. Each question carries {cfg['long_marks']:g} mark(s); "
@@ -504,6 +510,7 @@ def create_pdf(paper: dict) -> str:
     story += section_heading(
         f"SECTION A — MULTIPLE CHOICE QUESTIONS   ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {a_total:g} marks)"
     )
+    story += section_note(note_a)
     for i, q in enumerate(paper.get("section_a", []), 1):
         question = Paragraph(f"<b>{i}.</b> {escape(str(q.get('question', '')))}", styles["QuestionText"])
         opts = q.get("options", {})
@@ -555,19 +562,21 @@ def create_pdf(paper: dict) -> str:
     def page_decor(canvas, document):
         canvas.saveState()
         # Header band: logo and the title block share one vertical centre line.
-        cy = page_h - 17*mm
+        cy = page_h - 18*mm
         draw_ai_logo(canvas, left + 9*mm, cy, radius=9*mm, label=False)
         mid_x = page_w / 2
         canvas.setFillColor(colors.HexColor("#173B57"))
         canvas.setFont("Helvetica-Bold", 16)
-        canvas.drawCentredString(mid_x, cy + 1.6*mm, INSTITUTE)
-        canvas.setFillColor(colors.HexColor("#627789"))
+        canvas.drawCentredString(mid_x, cy + 3.4*mm, INSTITUTE)
+        canvas.setFillColor(colors.HexColor("#4F6577"))
         canvas.setFont("Helvetica", 8.5)
-        canvas.drawCentredString(mid_x, cy - 4.4*mm, ADDRESS)
+        canvas.drawCentredString(mid_x, cy - 2.4*mm, ADDRESS)
+        canvas.setFont("Helvetica", 8.5)
+        canvas.drawCentredString(mid_x, cy - 6.6*mm, CONTACT_LINE)
         # Header rule
         canvas.setStrokeColor(colors.HexColor("#2C7894"))
         canvas.setLineWidth(0.9)
-        canvas.line(left, page_h - 28.5*mm, page_w - right, page_h - 28.5*mm)
+        canvas.line(left, page_h - 30.5*mm, page_w - right, page_h - 30.5*mm)
         # Footer
         canvas.setLineWidth(0.65)
         canvas.line(left, 13*mm, page_w - right, 13*mm)
@@ -608,7 +617,7 @@ def run_gradio():
         <div class="hero" style="text-align:center">
           <img src="{logo_uri}" alt="PakAngels AI logo" style="width:76px;height:76px">
           <h1>{INSTITUTE}</h1>
-          <p>{ADDRESS} &nbsp;|&nbsp; AI Question Paper Generator</p>
+          <p>{ADDRESS}<br>Phone# {PHONE} &nbsp;|&nbsp; {EMAIL}<br>AI Question Paper Generator</p>
         </div>
         """)
         gr.Markdown("Upload a **PDF or Word (.docx)** chapter/notes, set the paper pattern, and generate a printable question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
@@ -679,7 +688,7 @@ def run_streamlit():
     <div class="pa-hero">
       <img src="{logo_uri}" alt="PakAngels AI logo" width="76">
       <h1>{INSTITUTE}</h1>
-      <p>{ADDRESS} &nbsp;|&nbsp; AI Question Paper Generator</p>
+      <p>{ADDRESS}<br>Phone# {PHONE} &nbsp;|&nbsp; {EMAIL}<br>AI Question Paper Generator</p>
     </div>
     """, unsafe_allow_html=True)
     st.write("Upload course material, define the paper pattern, and generate a downloadable PDF question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
