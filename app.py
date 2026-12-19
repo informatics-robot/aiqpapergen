@@ -154,12 +154,54 @@ SOURCE MATERIAL:
 
 
 def extract_json(raw: str) -> dict:
-    raw = raw.strip()
-    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
-    start, end = raw.find("{"), raw.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("The AI response was not valid JSON. Please try again.")
-    return json.loads(raw[start:end + 1])
+    """Extract a JSON object from model output, including fenced or wrapped output."""
+    raw = (raw or "").strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.I)
+    raw = re.sub(r"\s*```$", "", raw)
+
+    # First try the entire response.
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+
+    # Then locate the outermost JSON object in any surrounding commentary.
+    start = raw.find("{")
+    if start >= 0:
+        depth = 0
+        in_string = False
+        escaped = False
+        for i in range(start, len(raw)):
+            ch = raw[i]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        candidate = raw[start:i + 1]
+                        try:
+                            obj = json.loads(candidate)
+                            if isinstance(obj, dict):
+                                return obj
+                        except json.JSONDecodeError:
+                            break
+
+    raise ValueError(
+        "The AI returned malformed JSON. Please click Generate again. "
+        "If the error repeats, try a smaller question count or another supported model."
+    )
 
 
 def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
@@ -185,9 +227,16 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
         ],
         temperature=0.25,
         max_tokens=2500,
-        response_format={"type": "json_object"},
     )
     paper = extract_json(response.choices[0].message.content or "")
+    required = ["section_a", "section_b", "section_c"]
+    if any(k not in paper for k in required):
+        raise ValueError("The AI response is missing one or more question sections. Please generate again.")
+    if not all(isinstance(paper[k], list) for k in required):
+        raise ValueError("The AI returned an unexpected question-section format. Please generate again.")
+    for item in paper["section_a"]:
+        if not isinstance(item, dict) or "question" not in item or not isinstance(item.get("options"), dict):
+            raise ValueError("The AI returned an invalid MCQ format. Please generate again.")
     paper["_config"] = {
         "mcq_count": int(mcq_count), "mcq_marks": float(mcq_marks),
         "short_count": int(short_count), "short_marks": float(short_marks),
