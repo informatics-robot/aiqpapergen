@@ -68,6 +68,31 @@ def clean_class_name(name) -> str:
     return re.sub(r"^class\s*[:\-]?\s*", "", name, flags=re.I).strip()
 
 
+SHORT_COMPULSORY_PCT = 0.80   # share of short questions students must attempt
+LONG_COMPULSORY_PCT = 0.65    # share of long questions students must attempt
+
+
+def compulsory_count(n: int, pct: float) -> int:
+    """Questions to attempt: pct of n, rounded to nearest whole (0.5 up), at least 1, at most n."""
+    n = int(n)
+    if n <= 0:
+        return 0
+    return min(n, max(1, int(n * pct + 0.5)))
+
+
+def paper_total(cfg: dict) -> float:
+    """Total marks count only the questions students are required to attempt."""
+    return (cfg["mcq_count"] * cfg["mcq_marks"]
+            + cfg["short_attempt"] * cfg["short_marks"]
+            + cfg["long_attempt"] * cfg["long_marks"])
+
+
+def attempt_note(attempt: int, total: int, marks: float, tail: str) -> str:
+    who = ("Attempt all questions." if attempt >= total
+           else f"Attempt any {attempt} questions out of {total}.")
+    return f"{who} Each question carries {marks:g} mark(s); {tail}"
+
+
 def passing_marks(total: float) -> int:
     """40% of total marks, rounded to the nearest whole mark (0.5 rounds up)."""
     return int(total * 0.4 + 0.5)
@@ -304,6 +329,8 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
         "mcq_count": int(mcq_count), "mcq_marks": float(mcq_marks),
         "short_count": int(short_count), "short_marks": float(short_marks),
         "long_count": int(long_count), "long_marks": float(long_marks),
+        "short_attempt": compulsory_count(short_count, SHORT_COMPULSORY_PCT),
+        "long_attempt": compulsory_count(long_count, LONG_COMPULSORY_PCT),
         "class_name": class_name,
         "teacher_name": teacher_name,
         # Subject typed by the teacher wins; otherwise use the AI-inferred one.
@@ -318,20 +345,21 @@ def paper_to_text(paper: dict) -> str:
              f"Teacher Name: {cfg.get('teacher_name') or '________________'}",
              f"Subject: {cfg.get('subject_name') or '________________'}",
              f"Class: {cfg.get('class_name', '')}",
-             f"Total Marks: {cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks'] + cfg['long_count']*cfg['long_marks']:g}"
-             f"   |   Passing Marks (40%): {passing_marks(cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks'] + cfg['long_count']*cfg['long_marks'])}", "",
+             f"Total Marks: {paper_total(cfg):g}   |   Passing Marks (40%): {passing_marks(paper_total(cfg))}", "",
              f"SECTION A — MCQs ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {cfg['mcq_count']*cfg['mcq_marks']:g} marks)",
              f"Note: Attempt all questions. Choose the single correct option for each question; each carries {cfg['mcq_marks']:g} mark(s)."]
     for i, q in enumerate(paper.get("section_a", []), 1):
         lines.append(f"{i}. {q.get('question','')}")
         for k in ["A", "B", "C", "D"]:
             lines.append(f"   {k}) {q.get('options', {}).get(k, '')}")
-    lines += ["", f"SECTION B — SHORT QUESTIONS ({cfg['short_count']} × {cfg['short_marks']:g} = {cfg['short_count']*cfg['short_marks']:g} marks)",
-              f"Note: Attempt all questions. Each question carries {cfg['short_marks']:g} mark(s); answers should be brief and to the point."]
+    lines += ["", f"SECTION B — SHORT QUESTIONS ({cfg['short_attempt']} × {cfg['short_marks']:g} = {cfg['short_attempt']*cfg['short_marks']:g} marks)",
+              "Note: " + attempt_note(cfg['short_attempt'], cfg['short_count'], cfg['short_marks'],
+                                      "answers should be brief and to the point.")]
     for i, q in enumerate(paper.get("section_b", []), 1):
         lines.append(f"{i}. {q}")
-    lines += ["", f"SECTION C — LONG QUESTIONS ({cfg['long_count']} × {cfg['long_marks']:g} = {cfg['long_count']*cfg['long_marks']:g} marks)",
-              f"Note: Attempt all questions. Each question carries {cfg['long_marks']:g} mark(s); answer in detail with relevant explanation and examples."]
+    lines += ["", f"SECTION C — LONG QUESTIONS ({cfg['long_attempt']} × {cfg['long_marks']:g} = {cfg['long_attempt']*cfg['long_marks']:g} marks)",
+              "Note: " + attempt_note(cfg['long_attempt'], cfg['long_count'], cfg['long_marks'],
+                                      "answer in detail with relevant explanation and examples.")]
     for i, q in enumerate(paper.get("section_c", []), 1):
         lines.append(f"{i}. {q}")
     lines += ["", "ANSWER KEY — SECTION A"]
@@ -464,8 +492,7 @@ def create_pdf(paper: dict) -> str:
         ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
     ]))
-    total_marks = (cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks']
-                   + cfg['long_count']*cfg['long_marks'])
+    total_marks = paper_total(cfg)
     pass_marks = passing_marks(total_marks)
     story += [
         identity_table,
@@ -502,15 +529,15 @@ def create_pdf(paper: dict) -> str:
         return [Spacer(1, 5), box, Spacer(1, 7)]
 
     a_total = cfg["mcq_count"] * cfg["mcq_marks"]
-    b_total = cfg["short_count"] * cfg["short_marks"]
-    c_total = cfg["long_count"] * cfg["long_marks"]
+    b_total = cfg["short_attempt"] * cfg["short_marks"]
+    c_total = cfg["long_attempt"] * cfg["long_marks"]
 
     note_a = (f"Attempt all questions. Choose the single correct option for each question; "
               f"each carries {cfg['mcq_marks']:g} mark(s).")
-    note_b = (f"Attempt all questions. Each question carries {cfg['short_marks']:g} mark(s); "
-              "answers should be brief and to the point.")
-    note_c = (f"Attempt all questions. Each question carries {cfg['long_marks']:g} mark(s); "
-              "answer in detail with relevant explanation and examples.")
+    note_b = attempt_note(cfg["short_attempt"], cfg["short_count"], cfg["short_marks"],
+                          "answers should be brief and to the point.")
+    note_c = attempt_note(cfg["long_attempt"], cfg["long_count"], cfg["long_marks"],
+                          "answer in detail with relevant explanation and examples.")
 
     story += section_heading(
         f"SECTION A — MULTIPLE CHOICE QUESTIONS   ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {a_total:g} marks)"
@@ -538,16 +565,16 @@ def create_pdf(paper: dict) -> str:
 
     story.append(PageBreak())
     story += section_heading(
-        f"SECTION B — SHORT QUESTIONS   ({cfg['short_count']} × {cfg['short_marks']:g} = {b_total:g} marks)"
+        f"SECTION B — SHORT QUESTIONS   ({cfg['short_attempt']} × {cfg['short_marks']:g} = {b_total:g} marks)"
     )
     story += section_note(note_b)
     for i, q in enumerate(paper.get("section_b", []), 1):
         story.append(Paragraph(f"<b>{i}.</b> {escape(str(q))}", styles["QuestionText"]))
         story.append(Spacer(1, 3))
 
-    story.append(Spacer(1, 8))
+    story.append(Spacer(1, 30))
     story += section_heading(
-        f"SECTION C — LONG QUESTIONS   ({cfg['long_count']} × {cfg['long_marks']:g} = {c_total:g} marks)"
+        f"SECTION C — LONG QUESTIONS   ({cfg['long_attempt']} × {cfg['long_marks']:g} = {c_total:g} marks)"
     )
     story += section_note(note_c)
     for i, q in enumerate(paper.get("section_c", []), 1):
@@ -595,36 +622,53 @@ def create_pdf(paper: dict) -> str:
     return out_path
 
 
+PREVIEW_HELP = ("Preview needs the PyMuPDF package. Install it with: pip install pymupdf "
+                "(in Colab: !pip install pymupdf), then restart the app. "
+                "You can still download the PDF.")
+
+
+def _load_pdf_renderer():
+    """Import PyMuPDF; install it automatically once if it is missing."""
+    import importlib
+    import subprocess
+    for attempt in range(2):
+        for name in ("pymupdf", "fitz"):
+            try:
+                return importlib.import_module(name)
+            except ImportError:
+                pass
+        if attempt == 0:
+            try:
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pymupdf"],
+                               check=True, timeout=240)
+                importlib.invalidate_caches()
+            except Exception:
+                break
+    return None
+
+
 def pdf_to_page_images(pdf_path: str, dpi: int = 110) -> list:
     """Render each PDF page to PNG bytes so the exact paper can be previewed."""
-    try:
-        import pymupdf as fitz_mod
-    except ImportError:
-        try:
-            import fitz as fitz_mod
-        except ImportError:
-            return []
+    renderer = _load_pdf_renderer()
+    if renderer is None:
+        return []
     images = []
-    with fitz_mod.open(pdf_path) as pdf:
+    with renderer.open(pdf_path) as pdf:
         for page in pdf:
             images.append(page.get_pixmap(dpi=dpi).tobytes("png"))
     return images
 
 
 def pdf_preview_html(pdf_path: str) -> str:
-    """Scrollable HTML preview showing every page of the generated PDF."""
+    """Scrollable preview of every PDF page, drawn as images (never blocked by browsers)."""
     pages = pdf_to_page_images(pdf_path)
-    if pages:
-        imgs = "".join(
-            f'<img src="data:image/png;base64,{base64.b64encode(b).decode("ascii")}" '
-            f'alt="Page {i}" style="width:100%;max-width:794px;display:block;margin:0 auto 18px;'
-            f'background:#fff;box-shadow:0 6px 22px rgba(15,44,67,.25);border-radius:2px">'
-            for i, b in enumerate(pages, 1))
-    else:  # pymupdf missing: fall back to the browser's own PDF viewer
-        with open(pdf_path, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("ascii")
-        imgs = (f'<iframe src="data:application/pdf;base64,{b64}" '
-                f'style="width:100%;height:900px;border:0"></iframe>')
+    if not pages:
+        return f'<div style="padding:14px;border-radius:10px;background:#fff4e0;color:#5b4a25">{PREVIEW_HELP}</div>'
+    imgs = "".join(
+        f'<img src="data:image/png;base64,{base64.b64encode(b).decode("ascii")}" '
+        f'alt="Page {i}" style="width:100%;max-width:794px;display:block;margin:0 auto 18px;'
+        f'background:#fff;box-shadow:0 6px 22px rgba(15,44,67,.25);border-radius:2px">'
+        for i, b in enumerate(pages, 1))
     return ('<div style="max-height:820px;overflow-y:auto;padding:20px 12px;'
             'background:linear-gradient(160deg,#cfd9e0,#b9c8d3);border-radius:14px">'
             f'{imgs}</div>')
@@ -677,11 +721,13 @@ def run_gradio():
             mcq_n = gr.Number(label="Section A: Number of MCQs", value=10, precision=0, minimum=0)
             mcq_m = gr.Number(label="Marks per MCQ", value=1, minimum=0)
         with gr.Row():
-            short_n = gr.Number(label="Section B: Number of short questions", value=5, precision=0, minimum=0)
+            short_n = gr.Number(label="Section B: Number of short questions", value=7, precision=0, minimum=0)
             short_m = gr.Number(label="Marks per short question", value=2, minimum=0)
         with gr.Row():
-            long_n = gr.Number(label="Section C: Number of long questions", value=3, precision=0, minimum=0)
+            long_n = gr.Number(label="Section C: Number of long questions", value=4, precision=0, minimum=0)
             long_m = gr.Number(label="Marks per long question", value=5, minimum=0)
+        gr.Markdown("Students attempt **80%** of Section B and **65%** of Section C questions "
+                    "(rounded). Total marks count only the questions to be attempted.")
         generate = gr.Button("Generate Question Paper", variant="primary")
         status = gr.Markdown()
         gr.Markdown("### Question paper preview")
@@ -756,15 +802,19 @@ def run_streamlit():
         mcq_m = st.number_input("Marks per MCQ", min_value=0.0, value=1.0, step=0.5)
     with c2:
         st.markdown("**Section B — Short questions**")
-        short_n = st.number_input("Number of short questions", min_value=0, value=5, step=1)
+        short_n = st.number_input("Number of short questions", min_value=0, value=7, step=1)
         short_m = st.number_input("Marks per short question", min_value=0.0, value=2.0, step=0.5)
     with c3:
         st.markdown("**Section C — Long questions**")
-        long_n = st.number_input("Number of long questions", min_value=0, value=3, step=1)
+        long_n = st.number_input("Number of long questions", min_value=0, value=4, step=1)
         long_m = st.number_input("Marks per long question", min_value=0.0, value=5.0, step=0.5)
 
-    total = mcq_n*mcq_m + short_n*short_m + long_n*long_m
-    st.info(f"Total questions: {mcq_n + short_n + long_n}  |  Total marks: {total:g}  |  Passing marks (40%): {passing_marks(total)}")
+    short_k = compulsory_count(short_n, SHORT_COMPULSORY_PCT)
+    long_k = compulsory_count(long_n, LONG_COMPULSORY_PCT)
+    total = mcq_n*mcq_m + short_k*short_m + long_k*long_m
+    st.info(f"Compulsory to attempt: Section B {short_k} of {int(short_n)} (80%)  |  "
+            f"Section C {long_k} of {int(long_n)} (65%)\n\n"
+            f"Total marks: {total:g}  |  Passing marks (40%): {passing_marks(total)}")
     if st.button("Generate Question Paper", type="primary", disabled=uploaded is None):
         try:
             with st.spinner("Reading study material and generating questions..."):
@@ -808,9 +858,7 @@ def run_streamlit():
                 for img in pages:
                     st.image(img, width=780)
         else:
-            b64 = base64.b64encode(st.session_state["paper_pdf"]).decode("ascii")
-            st.markdown(f'<iframe src="data:application/pdf;base64,{b64}" width="100%" '
-                        f'height="900" style="border:0"></iframe>', unsafe_allow_html=True)
+            st.warning(PREVIEW_HELP)
 
 
 if __name__ == "__main__":
