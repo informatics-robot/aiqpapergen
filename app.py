@@ -56,6 +56,17 @@ LOGO_SVG = """
 """
 
 
+def clean_class_name(name) -> str:
+    """Normalise user input so 'Class 8', 'class-8' and '8' all become '8'."""
+    name = re.sub(r"\s+", " ", str(name or "").strip())
+    return re.sub(r"^class\s*[:\-]?\s*", "", name, flags=re.I).strip()
+
+
+def paper_title(cfg: dict) -> str:
+    c = cfg.get("class_name", "")
+    return f"Question Paper for Class {c}" if c else "Question Paper"
+
+
 def read_uploaded_file(file_obj) -> str:
     """Extract readable text from a PDF or DOCX upload."""
     if file_obj is None:
@@ -108,13 +119,17 @@ def get_api_key(user_key: str = "") -> str:
 def build_prompt(source_text: str, mcq_count: int, mcq_marks: float,
                  short_count: int, short_marks: float,
                  long_count: int, long_marks: float,
-                 extra_instructions: str = "") -> str:
+                 extra_instructions: str = "",
+                 class_name: str = "", subject_name: str = "") -> str:
     return f"""
 You are an experienced examination paper setter. Create a balanced, accurate question paper
 using ONLY the supplied study material. Do not invent facts outside the material.
 
 INSTITUTE: {INSTITUTE}
 LOCATION: {ADDRESS}
+CLASS: {class_name or "Not specified"}
+SUBJECT: {subject_name or "Infer a suitable subject from the material"}
+Make the language and difficulty appropriate for this class level.
 
 REQUIRED STRUCTURE:
 SECTION A — MULTIPLE CHOICE QUESTIONS
@@ -220,7 +235,13 @@ def extract_json(raw: str) -> dict:
 
 def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
                             short_marks, long_count, long_marks,
-                            api_key="", model=DEFAULT_MODEL, extra_instructions=""):
+                            api_key="", model=DEFAULT_MODEL, extra_instructions="",
+                            class_name="", teacher_name="", subject_name=""):
+    class_name = clean_class_name(class_name)
+    if not class_name:
+        raise ValueError("Please enter the class name (for example: 8 or Eight).")
+    teacher_name = (teacher_name or "").strip()
+    subject_name = (subject_name or "").strip()
     source = read_uploaded_file(file_obj)
     counts = [int(mcq_count), int(short_count), int(long_count)]
     if any(n < 0 for n in counts) or sum(counts) == 0:
@@ -230,9 +251,10 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
 
     client = OpenAI(api_key=get_api_key(api_key),
                     base_url="https://api.groq.com/openai/v1")
-    prompt = build_prompt(source, *counts[:1], float(mcq_marks),
+    prompt = build_prompt(source, counts[0], float(mcq_marks),
                           counts[1], float(short_marks), counts[2],
-                          float(long_marks), extra_instructions)
+                          float(long_marks), extra_instructions,
+                          class_name, subject_name)
     response = client.chat.completions.create(
         model=(model or DEFAULT_MODEL).strip(),
         messages=[
@@ -271,14 +293,20 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
         "mcq_count": int(mcq_count), "mcq_marks": float(mcq_marks),
         "short_count": int(short_count), "short_marks": float(short_marks),
         "long_count": int(long_count), "long_marks": float(long_marks),
+        "class_name": class_name,
+        "teacher_name": teacher_name,
+        # Subject typed by the teacher wins; otherwise use the AI-inferred one.
+        "subject_name": subject_name or str(paper.get("subject", "")).strip(),
     }
     return paper
 
 
 def paper_to_text(paper: dict) -> str:
     cfg = paper["_config"]
-    lines = [INSTITUTE, ADDRESS, "", paper.get("title", "QUESTION PAPER"),
-             f"Subject: {paper.get('subject', '________________')}", "",
+    lines = [INSTITUTE, ADDRESS, "", paper_title(cfg).upper(),
+             f"Teacher Name: {cfg.get('teacher_name') or '________________'}",
+             f"Subject: {cfg.get('subject_name') or '________________'}",
+             f"Class: {cfg.get('class_name', '')}", "",
              f"SECTION A — MCQs ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {cfg['mcq_count']*cfg['mcq_marks']:g} marks)"]
     for i, q in enumerate(paper.get("section_a", []), 1):
         lines.append(f"{i}. {q.get('question','')}")
@@ -363,6 +391,7 @@ def create_pdf(paper: dict) -> str:
     styles.add(ParagraphStyle(
         name="SectionHeading", parent=styles["Heading2"],
         fontName="Helvetica-Bold", fontSize=10.2, leading=13,
+        alignment=TA_CENTER,
         textColor=colors.HexColor("#173B57"),
         spaceBefore=10, spaceAfter=5
     ))
@@ -393,32 +422,38 @@ def create_pdf(paper: dict) -> str:
         Paragraph(escape(ADDRESS), styles["InstituteAddress"]),
         Table([[""]], colWidths=[doc.width], rowHeights=[1.0],
               style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#2C7894"))])),
-        Paragraph(escape(str(paper.get("title", "QUESTION PAPER")).upper()), styles["ExamTitle"]),
+        Paragraph(escape(paper_title(cfg).upper()), styles["ExamTitle"]),
     ]
 
-    # Student identity fields: blank lines are intended to be completed by hand.
-    identity = [[
-        Paragraph("<b>Name:</b> ____________________________________", styles["SmallInfo"]),
-        Paragraph("<b>Roll No.:</b> __________________________", styles["SmallInfo"])
-    ]]
-    identity_table = Table(identity, colWidths=[88*mm, 75*mm])
+    # Teacher / subject (pre-filled) above student identity (filled by hand).
+    teacher = escape(cfg.get("teacher_name", "")) or "____________________________"
+    subject = escape(cfg.get("subject_name", "")) or "____________________________"
+    identity = [
+        [Paragraph(f"<b>Teacher Name:</b> {teacher}", styles["SmallInfo"]),
+         Paragraph(f"<b>Subject:</b> {subject}", styles["SmallInfo"])],
+        [Paragraph("<b>Student Name:</b> ______________________________", styles["SmallInfo"]),
+         Paragraph("<b>Roll No.:</b> ____________________", styles["SmallInfo"])],
+    ]
+    identity_table = Table(identity, colWidths=[doc.width * 0.56, doc.width * 0.44])
     identity_table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#A9BAC7")),
         ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D5DEE5")),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F7FAFC")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EEF4F8")),
+        ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#F7FAFC")),
         ("LEFTPADDING", (0, 0), (-1, -1), 8),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 9),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
     ]))
+    total_marks = (cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks']
+                   + cfg['long_count']*cfg['long_marks'])
     story += [
         identity_table,
         Spacer(1, 7),
         Paragraph(
-            f"<b>Subject:</b> {escape(str(paper.get('subject', '________________')))}"
-            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Total Marks:</b> "
-            f"{cfg['mcq_count']*cfg['mcq_marks'] + cfg['short_count']*cfg['short_marks'] + cfg['long_count']*cfg['long_marks']:g}",
+            f"<b>Class:</b> {escape(cfg.get('class_name', ''))}"
+            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Total Marks:</b> {total_marks:g}",
             styles["SmallInfo"]
         ),
     ]
@@ -465,6 +500,7 @@ def create_pdf(paper: dict) -> str:
         ]))
         story.append(KeepTogether([question, option_table, Spacer(1, 5)]))
 
+    story.append(PageBreak())
     story += section_heading(
         f"SECTION B — SHORT QUESTIONS   ({cfg['short_count']} × {cfg['short_marks']:g} = {b_total:g} marks)"
     )
@@ -472,6 +508,7 @@ def create_pdf(paper: dict) -> str:
         story.append(Paragraph(f"<b>{i}.</b> {escape(str(q))}", styles["QuestionText"]))
         story.append(Spacer(1, 3))
 
+    story.append(PageBreak())
     story += section_heading(
         f"SECTION C — LONG QUESTIONS   ({cfg['long_count']} × {cfg['long_marks']:g} = {c_total:g} marks)"
     )
@@ -513,12 +550,19 @@ def run_gradio():
             primary_hue="cyan", secondary_hue="slate", neutral_hue="slate"
         ),
         css="""
+        body, .gradio-container {
+            background: linear-gradient(135deg,#f8f3ea 0%,#eaf1f5 52%,#d9e6ee 100%) fixed !important;}
         .gradio-container {max-width: 1180px !important; margin: auto !important;}
-        .hero {background: linear-gradient(120deg,#12344d,#1b6685); color:white;
-               padding:24px 26px; border-radius:16px; margin-bottom:18px;}
-        .hero h1 {color:white !important; margin:5px 0 4px !important;}
-        .hero p {color:#d8e8f0 !important; margin:0;}
-        .panel {border:1px solid #dce6ec; border-radius:14px; padding:14px;}
+        .hero {background: linear-gradient(120deg,#0f2c43,#1b6685); color:white;
+               padding:26px 28px; border-radius:18px; margin-bottom:18px;
+               border-bottom:4px solid #c19a52; box-shadow:0 10px 28px rgba(15,44,67,.22);}
+        .hero h1 {color:white !important; margin:6px 0 4px !important; letter-spacing:.4px;}
+        .hero p {color:#e3d3ad !important; margin:0;}
+        .block, .form {background: rgba(255,255,255,.88) !important;
+               border:1px solid #dfe6ea !important; border-radius:14px !important;
+               box-shadow:0 2px 10px rgba(23,59,87,.06);}
+        button.primary {background:linear-gradient(120deg,#12344d,#1b6685) !important;
+               border:0 !important; color:#fff !important; font-weight:650 !important;}
         """
     ) as demo:
         logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
@@ -536,6 +580,11 @@ def run_gradio():
                 api_key = gr.Textbox(label="Groq API key (optional if configured in environment)", type="password")
                 model = gr.Textbox(label="Model", value=DEFAULT_MODEL)
                 extra = gr.Textbox(label="Additional instructions (optional)", lines=3)
+        gr.Markdown("### Paper details")
+        with gr.Row():
+            class_name = gr.Textbox(label="Class name (e.g. 8)", placeholder="8")
+            teacher_name = gr.Textbox(label="Teacher name", placeholder="Teacher name")
+            subject_name = gr.Textbox(label="Subject name", placeholder="Leave blank to auto-detect")
         gr.Markdown("### Paper pattern")
         with gr.Row():
             mcq_n = gr.Number(label="Section A: Number of MCQs", value=10, precision=0, minimum=0)
@@ -550,15 +599,17 @@ def run_gradio():
         status = gr.Markdown()
         preview = gr.Textbox(label="Generated question paper (preview)", lines=24)
         pdf_file = gr.File(label="Download question paper PDF")
-        def go(f, key, a, m, sn, sm, ln, lm, mod, ins):
+        def go(f, key, a, m, sn, sm, ln, lm, mod, ins, cls, teacher, subj):
             try:
                 paper = generate_question_paper(f, int(a), float(m), int(sn), float(sm),
-                                                int(ln), float(lm), key, mod, ins)
+                                                int(ln), float(lm), key, mod, ins,
+                                                cls, teacher, subj)
                 pdf = create_pdf(paper)
                 return "Question paper generated successfully.", paper_to_text(paper), pdf
             except Exception as e:
                 return f"**Error:** {e}", "", None
-        generate.click(go, [source, api_key, mcq_n, mcq_m, short_n, short_m, long_n, long_m, model, extra],
+        generate.click(go, [source, api_key, mcq_n, mcq_m, short_n, short_m, long_n, long_m, model, extra,
+                        class_name, teacher_name, subject_name],
                        [status, preview, pdf_file])
     demo.launch(share=True)
 
@@ -568,14 +619,24 @@ def run_streamlit():
     logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
     st.markdown(f"""
     <style>
+    .stApp {{background:linear-gradient(135deg,#f8f3ea 0%,#eaf1f5 52%,#d9e6ee 100%);
+             background-attachment:fixed;}}
+    header[data-testid="stHeader"] {{background:transparent;}}
+    section[data-testid="stSidebar"] {{background:linear-gradient(180deg,#eef3f6,#e2ebf1);
+             border-right:1px solid #cfdbe3;}}
     .block-container {{max-width:1180px;padding-top:2rem;padding-bottom:3rem;}}
-    .pa-hero {{background:linear-gradient(120deg,#12344d,#1b6685);border-radius:18px;
-               padding:24px 28px;text-align:center;color:#fff;margin-bottom:20px;}}
-    .pa-hero h1 {{color:#fff;font-size:2rem;font-weight:750;margin:8px 0 3px;}}
-    .pa-hero p {{color:#d8e8f0;margin:0;font-size:0.95rem;}}
-    div.stButton > button[kind="primary"] {{background:#176b83;border:0;border-radius:10px;
-                                             font-weight:650;padding:0.65rem 1.2rem;}}
-    div[data-testid="stFileUploader"] {{border:1px solid #dce6ec;border-radius:12px;padding:8px;}}
+    .pa-hero {{background:linear-gradient(120deg,#0f2c43,#1b6685);border-radius:18px;
+               padding:26px 28px;text-align:center;color:#fff;margin-bottom:22px;
+               border-bottom:4px solid #c19a52;box-shadow:0 10px 28px rgba(15,44,67,.22);}}
+    .pa-hero h1 {{color:#fff;font-size:2rem;font-weight:750;margin:8px 0 3px;letter-spacing:.4px;}}
+    .pa-hero p {{color:#e3d3ad;margin:0;font-size:0.95rem;}}
+    h2, h3 {{color:#173b57;}}
+    div.stButton > button[kind="primary"] {{background:linear-gradient(120deg,#12344d,#1b6685);
+             border:0;border-radius:10px;color:#fff;font-weight:650;padding:0.65rem 1.4rem;}}
+    div[data-testid="stFileUploader"] {{background:rgba(255,255,255,.75);border:1px solid #d3dee5;
+             border-radius:12px;padding:8px;}}
+    div[data-testid="stTextInput"] input, div[data-testid="stNumberInput"] input {{
+             background:rgba(255,255,255,.9);}}
     </style>
     <div class="pa-hero">
       <img src="{logo_uri}" alt="PakAngels AI logo" width="76">
@@ -591,6 +652,14 @@ def run_streamlit():
         extra = st.text_area("Additional instructions", placeholder="e.g. Suitable for Grade 8; use simple language.")
         st.caption("Keep your API key private. Do not put it in public source code.")
     uploaded = st.file_uploader("Upload study material", type=["pdf", "docx"])
+    st.subheader("Paper details")
+    d1, d2, d3 = st.columns(3)
+    with d1:
+        class_name = st.text_input("Class name", placeholder="e.g. 8")
+    with d2:
+        teacher_name = st.text_input("Teacher name")
+    with d3:
+        subject_name = st.text_input("Subject name", placeholder="Leave blank to auto-detect")
     st.subheader("Question paper pattern")
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -618,7 +687,8 @@ def run_streamlit():
                     temp_input = tmp.name
                 try:
                     paper = generate_question_paper(temp_input, mcq_n, mcq_m, short_n,
-                                                    short_m, long_n, long_m, api_key, model, extra)
+                                                    short_m, long_n, long_m, api_key, model, extra,
+                                                    class_name, teacher_name, subject_name)
                     pdf_path = create_pdf(paper)
                 finally:
                     try:
