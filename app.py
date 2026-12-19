@@ -312,10 +312,12 @@ def paper_to_text(paper: dict) -> str:
         lines.append(f"{i}. {q.get('question','')}")
         for k in ["A", "B", "C", "D"]:
             lines.append(f"   {k}) {q.get('options', {}).get(k, '')}")
-    lines += ["", f"SECTION B — SHORT QUESTIONS ({cfg['short_count']} × {cfg['short_marks']:g} = {cfg['short_count']*cfg['short_marks']:g} marks)"]
+    lines += ["", f"SECTION B — SHORT QUESTIONS ({cfg['short_count']} × {cfg['short_marks']:g} = {cfg['short_count']*cfg['short_marks']:g} marks)",
+              f"Note: Attempt all questions. Each question carries {cfg['short_marks']:g} mark(s); answers should be brief and to the point."]
     for i, q in enumerate(paper.get("section_b", []), 1):
         lines.append(f"{i}. {q}")
-    lines += ["", f"SECTION C — LONG QUESTIONS ({cfg['long_count']} × {cfg['long_marks']:g} = {cfg['long_count']*cfg['long_marks']:g} marks)"]
+    lines += ["", f"SECTION C — LONG QUESTIONS ({cfg['long_count']} × {cfg['long_marks']:g} = {cfg['long_count']*cfg['long_marks']:g} marks)",
+              f"Note: Attempt all questions. Each question carries {cfg['long_marks']:g} mark(s); answer in detail with relevant explanation and examples."]
     for i, q in enumerate(paper.get("section_c", []), 1):
         lines.append(f"{i}. {q}")
     lines += ["", "ANSWER KEY — SECTION A"]
@@ -324,22 +326,22 @@ def paper_to_text(paper: dict) -> str:
     return "\n".join(lines)
 
 
-def draw_ai_logo(canvas, cx, cy, radius=13*mm):
-    """Draw a compact IT/AI network emblem directly into the PDF."""
+def draw_ai_logo(canvas, cx, cy, radius=13*mm, label=True):
+    """Draw a compact IT/AI network emblem; everything scales with `radius`."""
+    k = radius / (13*mm)
     canvas.saveState()
-    canvas.setLineWidth(1.8)
+    canvas.setLineWidth(1.8 * max(k, 0.7))
     canvas.setStrokeColor(colors.HexColor("#1B6685"))
     canvas.setFillColor(colors.HexColor("#EEF6FA"))
     canvas.circle(cx, cy, radius, stroke=1, fill=1)
 
-    # Circuit/network connections
     nodes = [
-        (cx - 6*mm, cy + 5*mm), (cx + 6*mm, cy + 5*mm),
-        (cx - 6*mm, cy - 5*mm), (cx + 6*mm, cy - 5*mm),
-        (cx, cy + 1*mm), (cx, cy - 3*mm)
+        (cx - 6*mm*k, cy + 5*mm*k), (cx + 6*mm*k, cy + 5*mm*k),
+        (cx - 6*mm*k, cy - 5*mm*k), (cx + 6*mm*k, cy - 5*mm*k),
+        (cx, cy + 1*mm*k), (cx, cy - 3*mm*k)
     ]
     canvas.setStrokeColor(colors.HexColor("#2C7894"))
-    canvas.setLineWidth(1.5)
+    canvas.setLineWidth(1.5 * max(k, 0.7))
     canvas.line(*nodes[0], *nodes[4])
     canvas.line(*nodes[1], *nodes[4])
     canvas.line(*nodes[4], *nodes[5])
@@ -347,10 +349,11 @@ def draw_ai_logo(canvas, cx, cy, radius=13*mm):
     canvas.line(*nodes[3], *nodes[5])
     canvas.setFillColor(colors.HexColor("#2C7894"))
     for x, y in nodes:
-        canvas.circle(x, y, 1.6*mm, stroke=0, fill=1)
-    canvas.setFillColor(colors.HexColor("#174A78"))
-    canvas.setFont("Helvetica-Bold", 6.5)
-    canvas.drawCentredString(cx, cy - 10*mm, "AI")
+        canvas.circle(x, y, 1.6*mm*k, stroke=0, fill=1)
+    if label:
+        canvas.setFillColor(colors.HexColor("#174A78"))
+        canvas.setFont("Helvetica-Bold", 6.5)
+        canvas.drawCentredString(cx, cy - radius - 3*mm, "AI")
     canvas.restoreState()
 
 
@@ -366,7 +369,7 @@ def create_pdf(paper: dict) -> str:
     doc = SimpleDocTemplate(
         out_path, pagesize=A4,
         rightMargin=right, leftMargin=left,
-        topMargin=18*mm, bottomMargin=19*mm
+        topMargin=33*mm, bottomMargin=19*mm
     )
 
     styles = getSampleStyleSheet()
@@ -411,6 +414,11 @@ def create_pdf(paper: dict) -> str:
         textColor=colors.HexColor("#263746")
     ))
     styles.add(ParagraphStyle(
+        name="NoteText", parent=styles["Normal"],
+        fontName="Helvetica-Oblique", fontSize=8.6, leading=12,
+        alignment=TA_CENTER, textColor=colors.HexColor("#5B4A25")
+    ))
+    styles.add(ParagraphStyle(
         name="GoodLuck", parent=styles["Heading2"],
         fontName="Helvetica-Bold", fontSize=13, leading=16,
         alignment=TA_CENTER, textColor=colors.HexColor("#1B6685"),
@@ -418,10 +426,6 @@ def create_pdf(paper: dict) -> str:
     ))
 
     story = [
-        Paragraph(escape(INSTITUTE), styles["InstituteName"]),
-        Paragraph(escape(ADDRESS), styles["InstituteAddress"]),
-        Table([[""]], colWidths=[doc.width], rowHeights=[1.0],
-              style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#2C7894"))])),
         Paragraph(escape(paper_title(cfg).upper()), styles["ExamTitle"]),
     ]
 
@@ -473,9 +477,29 @@ def create_pdf(paper: dict) -> str:
                   style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#2C7894"))]))
         ]
 
+    def section_note(text):
+        box = Table([[Paragraph(f"<b>Note:</b> {escape(text)}", styles["NoteText"])]],
+                    colWidths=[doc.width])
+        box.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FBF6EA")),
+            ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D9BF86")),
+            ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#B8924A")),
+            ("LINEAFTER", (-1, 0), (-1, -1), 3, colors.HexColor("#B8924A")),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ]))
+        return [Spacer(1, 5), box, Spacer(1, 7)]
+
     a_total = cfg["mcq_count"] * cfg["mcq_marks"]
     b_total = cfg["short_count"] * cfg["short_marks"]
     c_total = cfg["long_count"] * cfg["long_marks"]
+
+    note_b = (f"Attempt all questions. Each question carries {cfg['short_marks']:g} mark(s); "
+              "answers should be brief and to the point.")
+    note_c = (f"Attempt all questions. Each question carries {cfg['long_marks']:g} mark(s); "
+              "answer in detail with relevant explanation and examples.")
 
     story += section_heading(
         f"SECTION A — MULTIPLE CHOICE QUESTIONS   ({cfg['mcq_count']} × {cfg['mcq_marks']:g} = {a_total:g} marks)"
@@ -504,14 +528,16 @@ def create_pdf(paper: dict) -> str:
     story += section_heading(
         f"SECTION B — SHORT QUESTIONS   ({cfg['short_count']} × {cfg['short_marks']:g} = {b_total:g} marks)"
     )
+    story += section_note(note_b)
     for i, q in enumerate(paper.get("section_b", []), 1):
         story.append(Paragraph(f"<b>{i}.</b> {escape(str(q))}", styles["QuestionText"]))
         story.append(Spacer(1, 3))
 
-    story.append(PageBreak())
+    story.append(Spacer(1, 8))
     story += section_heading(
         f"SECTION C — LONG QUESTIONS   ({cfg['long_count']} × {cfg['long_marks']:g} = {c_total:g} marks)"
     )
+    story += section_note(note_c)
     for i, q in enumerate(paper.get("section_c", []), 1):
         story.append(Paragraph(f"<b>{i}.</b> {escape(str(q))}", styles["QuestionText"]))
         story.append(Spacer(1, 5))
@@ -528,15 +554,27 @@ def create_pdf(paper: dict) -> str:
 
     def page_decor(canvas, document):
         canvas.saveState()
-        # Draw logo in header area on every page, with fine institute accent line.
-        draw_ai_logo(canvas, left + 8*mm, page_h - 12*mm, radius=7*mm)
+        # Header band: logo and the title block share one vertical centre line.
+        cy = page_h - 17*mm
+        draw_ai_logo(canvas, left + 9*mm, cy, radius=9*mm, label=False)
+        mid_x = page_w / 2
+        canvas.setFillColor(colors.HexColor("#173B57"))
+        canvas.setFont("Helvetica-Bold", 16)
+        canvas.drawCentredString(mid_x, cy + 1.6*mm, INSTITUTE)
+        canvas.setFillColor(colors.HexColor("#627789"))
+        canvas.setFont("Helvetica", 8.5)
+        canvas.drawCentredString(mid_x, cy - 4.4*mm, ADDRESS)
+        # Header rule
         canvas.setStrokeColor(colors.HexColor("#2C7894"))
+        canvas.setLineWidth(0.9)
+        canvas.line(left, page_h - 28.5*mm, page_w - right, page_h - 28.5*mm)
+        # Footer
         canvas.setLineWidth(0.65)
-        canvas.line(left, 13*mm, page_w-right, 13*mm)
+        canvas.line(left, 13*mm, page_w - right, 13*mm)
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(colors.HexColor("#718291"))
         canvas.drawString(left, 8.5*mm, INSTITUTE)
-        canvas.drawRightString(page_w-right, 8.5*mm, f"Page {document.page}")
+        canvas.drawRightString(page_w - right, 8.5*mm, f"Page {document.page}")
         canvas.restoreState()
 
     doc.build(story, onFirstPage=page_decor, onLaterPages=page_decor)
