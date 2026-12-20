@@ -1,6 +1,9 @@
 """
-International PakAngels Institute of AI
-AI Question Paper Generator
+AI-Powered Question Paper Generator
+
+Works for any school, college or institute: the teacher enters the institute
+name, address, phone, email and (optionally) uploads a logo, and the printed
+question paper is generated with that letterhead.
 
 One codebase, two interfaces:
   Colab / Gradio:  !python app.py --gradio
@@ -20,6 +23,8 @@ import re
 import tempfile
 import time
 import hmac
+import io
+import html
 from pathlib import Path
 from typing import Optional
 
@@ -42,11 +47,7 @@ from reportlab.platypus import (
 from xml.sax.saxutils import escape
 
 
-INSTITUTE = "International PakAngels Institute of AI"
-ADDRESS = "Street# 123, Sector Z-10/4, Islamabad, Pakistan"
-PHONE = "051-1234567"
-EMAIL = "pakangels@gmail.com"
-CONTACT_LINE = f"Phone# {PHONE}   |   Email: {EMAIL}"
+APP_TITLE = "AI-Powered Question Paper Generator"
 DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 
@@ -85,6 +86,78 @@ LOGO_SVG = """
  <circle cx="75" cy="67" r="8" fill="#3156a6"/><circle cx="75" cy="86" r="8" fill="#18a6a6"/>
 </svg>
 """
+
+
+def clean_text(value, limit: int = 200) -> str:
+    """Collapse whitespace and cap the length of free-text institute fields."""
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def institute_initials(name: str) -> str:
+    """Up to three capital letters used for the fallback logo monogram."""
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", name or "")
+             if w.lower() not in {"of", "the", "and", "for", "&"}]
+    return "".join(w[0] for w in words[:3]).upper() or "QP"
+
+
+def prepare_logo(src) -> Optional[bytes]:
+    """Read an uploaded logo (path, file object or bytes) and return normalised PNG bytes."""
+    if src is None or src == "":
+        return None
+    if isinstance(src, (bytes, bytearray)):
+        data = bytes(src)
+    elif hasattr(src, "getvalue"):
+        data = src.getvalue()
+    else:
+        with open(getattr(src, "name", None) or str(src), "rb") as f:
+            data = f.read()
+    if not data:
+        return None
+    if len(data) > 5 * 1024 * 1024:
+        raise ValueError("The logo file is too large. Please use an image under 5 MB.")
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(data))
+        img.load()
+        img.thumbnail((600, 600))
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA")
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        return out.getvalue()
+    except Exception:
+        raise ValueError("The logo could not be read. Please upload a PNG, JPG or WEBP image.")
+
+
+def institute_profile(name="", address="", phone="", email="", logo=None) -> dict:
+    """Bundle the letterhead details used by the PDF, text copy and AI prompt."""
+    return {
+        "name": clean_text(name, 70),
+        "address": clean_text(address, 140),
+        "phone": clean_text(phone, 40),
+        "email": clean_text(email, 80),
+        "logo": prepare_logo(logo),
+    }
+
+
+def validate_institute(inst: dict) -> None:
+    if not inst["name"]:
+        raise ValueError("Please enter the institute name.")
+    if inst["email"] and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", inst["email"]):
+        raise ValueError("Please enter a valid email address, or leave the email field blank.")
+
+
+def contact_line(inst: dict) -> str:
+    parts = []
+    if inst.get("phone"):
+        parts.append(f"Phone# {inst['phone']}")
+    if inst.get("email"):
+        parts.append(f"Email: {inst['email']}")
+    return "   |   ".join(parts)
+
+
+def file_slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", name or "").strip("_")[:40] or "Institute"
 
 
 def clean_class_name(name) -> str:
@@ -169,13 +242,14 @@ def build_prompt(source_text: str, mcq_count: int, mcq_marks: float,
                  short_count: int, short_marks: float,
                  long_count: int, long_marks: float,
                  extra_instructions: str = "",
-                 class_name: str = "", subject_name: str = "") -> str:
+                 class_name: str = "", subject_name: str = "",
+                 institute_name: str = "", address: str = "") -> str:
     return f"""
 You are an experienced examination paper setter. Create a balanced, accurate question paper
 using ONLY the supplied study material. Do not invent facts outside the material.
 
-INSTITUTE: {INSTITUTE}
-LOCATION: {ADDRESS}
+INSTITUTE: {institute_name or "Not specified"}
+LOCATION: {address or "Not specified"}
 CLASS: {class_name or "Not specified"}
 SUBJECT: {subject_name or "Infer a suitable subject from the material"}
 Make the language and difficulty appropriate for this class level.
@@ -286,7 +360,10 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
                             short_marks, long_count, long_marks,
                             api_key="", model=DEFAULT_MODEL, extra_instructions="",
                             class_name="", teacher_name="", subject_name="",
-                            mcq_attempt=None, short_attempt=None, long_attempt=None):
+                            mcq_attempt=None, short_attempt=None, long_attempt=None,
+                            institute_name="", address="", phone="", email="", logo_file=None):
+    inst = institute_profile(institute_name, address, phone, email, logo_file)
+    validate_institute(inst)
     class_name = clean_class_name(class_name)
     if not class_name:
         raise ValueError("Please enter the class name (for example: 8 or Eight).")
@@ -314,7 +391,7 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
     prompt = build_prompt(source, counts[0], float(mcq_marks),
                           counts[1], float(short_marks), counts[2],
                           float(long_marks), extra_instructions,
-                          class_name, subject_name)
+                          class_name, subject_name, inst["name"], inst["address"])
     response = client.chat.completions.create(
         model=(model or DEFAULT_MODEL).strip(),
         messages=[
@@ -357,6 +434,7 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
         "short_attempt": attempts[1],
         "long_attempt": attempts[2],
         "class_name": class_name,
+        "institute": inst,
         "teacher_name": teacher_name,
         # Subject typed by the teacher wins; otherwise use the AI-inferred one.
         "subject_name": subject_name or str(paper.get("subject", "")).strip(),
@@ -366,7 +444,9 @@ def generate_question_paper(file_obj, mcq_count, mcq_marks, short_count,
 
 def paper_to_text(paper: dict) -> str:
     cfg = paper["_config"]
-    lines = [INSTITUTE, ADDRESS, CONTACT_LINE, "", paper_title(cfg).upper(),
+    inst = cfg["institute"]
+    header = [x for x in (inst["name"], inst["address"], contact_line(inst)) if x]
+    lines = header + ["", paper_title(cfg).upper(),
              f"Teacher Name: {cfg.get('teacher_name') or '________________'}",
              f"Subject: {cfg.get('subject_name') or '________________'}",
              f"Class: {cfg.get('class_name', '')}",
@@ -425,10 +505,36 @@ def draw_ai_logo(canvas, cx, cy, radius=13*mm, label=True):
     canvas.restoreState()
 
 
+def draw_institute_logo(canvas, inst, cx, cy, radius=9*mm):
+    """Draw the uploaded logo (aspect ratio kept) or, without one, a monogram badge."""
+    from reportlab.lib.utils import ImageReader
+    if inst.get("logo"):
+        img = ImageReader(io.BytesIO(inst["logo"]))
+        iw, ih = img.getSize()
+        box = radius * 2
+        scale = min(box / iw, box / ih)
+        w, h = iw * scale, ih * scale
+        canvas.drawImage(img, cx - w / 2, cy - h / 2, width=w, height=h,
+                         mask="auto", preserveAspectRatio=True)
+        return
+    canvas.saveState()
+    canvas.setLineWidth(1.6)
+    canvas.setStrokeColor(colors.HexColor("#1B6685"))
+    canvas.setFillColor(colors.HexColor("#EEF6FA"))
+    canvas.circle(cx, cy, radius, stroke=1, fill=1)
+    initials = institute_initials(inst.get("name", ""))
+    size = 11 if len(initials) <= 2 else 9
+    canvas.setFillColor(colors.HexColor("#174A78"))
+    canvas.setFont("Helvetica-Bold", size)
+    canvas.drawCentredString(cx, cy - size * 0.35, initials)
+    canvas.restoreState()
+
+
 def create_pdf(paper: dict) -> str:
     """Create a clean, print-ready A4 examination paper."""
     cfg = paper["_config"]
-    fd, out_path = tempfile.mkstemp(prefix="pakangels_question_paper_", suffix=".pdf")
+    inst = cfg["institute"]
+    fd, out_path = tempfile.mkstemp(prefix="question_paper_", suffix=".pdf")
     os.close(fd)
 
     page_w, page_h = A4
@@ -617,20 +723,29 @@ def create_pdf(paper: dict) -> str:
     for i, q in enumerate(paper.get("section_a", []), 1):
         story.append(Paragraph(f"<b>{i}.</b> {escape(str(q.get('answer', 'Not provided')))}", styles["QuestionText"]))
 
+    def fit_font(text, font, size, max_w, min_size):
+        """Shrink the font until the line fits between the logo area and the margin."""
+        while size > min_size and stringWidth(text, font, size) > max_w:
+            size -= 0.5
+        return size
+
     def page_decor(canvas, document):
         canvas.saveState()
         # Header band: logo and the title block share one vertical centre line.
         cy = page_h - 18*mm
-        draw_ai_logo(canvas, left + 9*mm, cy, radius=9*mm, label=False)
+        draw_institute_logo(canvas, inst, left + 9*mm, cy, radius=9*mm)
         mid_x = page_w / 2
+        text_w = page_w - 2 * (left + 20*mm)
+        name_size = fit_font(inst["name"], "Helvetica-Bold", 16, text_w, 9)
         canvas.setFillColor(colors.HexColor("#173B57"))
-        canvas.setFont("Helvetica-Bold", 16)
-        canvas.drawCentredString(mid_x, cy + 3.4*mm, INSTITUTE)
+        canvas.setFont("Helvetica-Bold", name_size)
+        canvas.drawCentredString(mid_x, cy + 3.4*mm, inst["name"])
         canvas.setFillColor(colors.HexColor("#4F6577"))
-        canvas.setFont("Helvetica", 8.5)
-        canvas.drawCentredString(mid_x, cy - 2.4*mm, ADDRESS)
-        canvas.setFont("Helvetica", 8.5)
-        canvas.drawCentredString(mid_x, cy - 6.6*mm, CONTACT_LINE)
+        for text, dy in ((inst["address"], -2.4*mm), (contact_line(inst), -6.6*mm)):
+            if text:
+                size = fit_font(text, "Helvetica", 8.5, text_w, 6.5)
+                canvas.setFont("Helvetica", size)
+                canvas.drawCentredString(mid_x, cy + dy, text)
         # Header rule
         canvas.setStrokeColor(colors.HexColor("#2C7894"))
         canvas.setLineWidth(0.9)
@@ -640,7 +755,7 @@ def create_pdf(paper: dict) -> str:
         canvas.line(left, 13*mm, page_w - right, 13*mm)
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(colors.HexColor("#718291"))
-        canvas.drawString(left, 8.5*mm, INSTITUTE)
+        canvas.drawString(left, 8.5*mm, inst["name"])
         canvas.drawRightString(page_w - right, 8.5*mm, f"Page {document.page}")
         canvas.restoreState()
 
@@ -704,49 +819,118 @@ def pdf_preview_html(pdf_path: str) -> str:
             f'{imgs}</div>')
 
 
+# ----------------------------------------------------------------------------
+# User interface
+# ----------------------------------------------------------------------------
+
+FONT_IMPORT = ("@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600;700"
+               "&family=Inter:wght@400;500;600&display=swap');")
+
+
+def _logo_uri() -> str:
+    return "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
+
+
+def letterhead_html(inst: dict) -> str:
+    """Small on-screen preview of the header that will appear on the printed paper."""
+    if inst.get("logo"):
+        mark = (f'<img src="data:image/png;base64,{base64.b64encode(inst["logo"]).decode("ascii")}" '
+                f'alt="Institute logo">')
+    else:
+        mark = f'<div class="lh-mono">{html.escape(institute_initials(inst.get("name", "")))}</div>'
+    name = html.escape(inst.get("name", "")) or '<span class="lh-empty">Your institute name</span>'
+    lines = [x for x in (inst.get("address", ""), contact_line(inst)) if x]
+    body = "<br>".join(html.escape(x) for x in lines) or '<span class="lh-empty">Address, phone and email appear here</span>'
+    return (f'<div class="lh"><div class="lh-mark">{mark}</div>'
+            f'<div class="lh-text"><div class="lh-name">{name}</div><div class="lh-meta">{body}</div></div></div>')
+
+
+SHARED_CSS = f"""
+{FONT_IMPORT}
+.lh {{display:flex;align-items:center;gap:16px;background:#fff;border:1px solid #d6e0e8;
+      border-bottom:2px solid #2c7894;border-radius:8px;padding:14px 18px;}}
+.lh-mark {{width:60px;height:60px;flex:none;display:flex;align-items:center;justify-content:center;}}
+.lh-mark img {{max-width:60px;max-height:60px;object-fit:contain;}}
+.lh-mono {{width:56px;height:56px;border-radius:50%;border:2px solid #1b6685;background:#eef6fa;
+           color:#174a78;font:700 17px 'Inter',sans-serif;display:flex;align-items:center;justify-content:center;}}
+.lh-text {{flex:1;text-align:center;padding-right:60px;}}
+.lh-name {{font:700 1.2rem 'Source Serif 4',Georgia,serif;color:#173b57;line-height:1.25;}}
+.lh-meta {{font:400 .8rem 'Inter',sans-serif;color:#5b6f80;margin-top:4px;line-height:1.5;}}
+.lh-empty {{color:#9aa9b6;font-style:italic;}}
+@media (max-width:640px) {{.lh {{flex-direction:column;text-align:center;}} .lh-text {{padding-right:0;}}}}
+"""
+
+
 def run_gradio():
     with gr.Blocks(
-        title="International PakAngels Institute of AI | Question Paper Generator",
+        title=APP_TITLE,
         theme=gr.themes.Soft(
-            primary_hue="cyan", secondary_hue="slate", neutral_hue="slate"
+            primary_hue="cyan", secondary_hue="slate", neutral_hue="slate",
+            font=[gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"],
         ),
-        css="""
-        body, .gradio-container {
-            background: linear-gradient(135deg,#f8f3ea 0%,#eaf1f5 52%,#d9e6ee 100%) fixed !important;}
-        .gradio-container {max-width: 1180px !important; margin: auto !important;}
-        .hero {background: linear-gradient(120deg,#0f2c43,#1b6685); color:white;
-               padding:26px 28px; border-radius:18px; margin-bottom:18px;
-               border-bottom:4px solid #c19a52; box-shadow:0 10px 28px rgba(15,44,67,.22);}
-        .hero h1 {color:white !important; margin:6px 0 4px !important; letter-spacing:.4px;}
-        .hero p {color:#e3d3ad !important; margin:0;}
-        .block, .form {background: rgba(255,255,255,.88) !important;
-               border:1px solid #dfe6ea !important; border-radius:14px !important;
-               box-shadow:0 2px 10px rgba(23,59,87,.06);}
-        button.primary {background:linear-gradient(120deg,#12344d,#1b6685) !important;
-               border:0 !important; color:#fff !important; font-weight:650 !important;}
+        css=SHARED_CSS + """
+        body, .gradio-container {background:#f2f5f8 !important;}
+        .gradio-container {max-width: 1120px !important; margin: auto !important;}
+        .hero {display:flex;align-items:center;gap:18px;background:#14293d;color:#fff;
+               padding:24px 30px;border-radius:14px;margin-bottom:18px;border-left:6px solid #c19a52;}
+        .hero img {width:64px;height:64px;flex:none;}
+        .hero h1 {color:#fff !important;margin:0 0 4px !important;font:700 1.9rem 'Source Serif 4',Georgia,serif !important;}
+        .hero p {color:#c9d6e2 !important;margin:0;font-size:.95rem;}
+        .sec h3 {font:600 1.15rem 'Source Serif 4',Georgia,serif !important;color:#173b57;margin:.6rem 0 0 !important;}
+        .sec p {color:#5b6f80;margin:0 0 .4rem !important;font-size:.9rem;}
+        .block, .form {background:#fff !important;border:1px solid #dbe4ea !important;border-radius:10px !important;}
+        button.primary {background:#14293d !important;border:0 !important;color:#fff !important;font-weight:600 !important;}
+        button.primary:hover {background:#1b6685 !important;}
         """
     ) as demo:
-        logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
         gr.HTML(f"""
-        <div class="hero" style="text-align:center">
-          <img src="{logo_uri}" alt="PakAngels AI logo" style="width:76px;height:76px">
-          <h1>{INSTITUTE}</h1>
-          <p>{ADDRESS}<br>Phone# {PHONE} &nbsp;|&nbsp; {EMAIL}<br>AI Question Paper Generator</p>
+        <div class="hero">
+          <img src="{_logo_uri()}" alt="App logo">
+          <div><h1>{APP_TITLE}</h1>
+          <p>Turn your course material into a print-ready exam paper with your institute's own letterhead.</p></div>
         </div>
         """)
-        gr.Markdown("Upload a **PDF or Word (.docx)** chapter/notes, set the paper pattern, and generate a printable question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
+
+        gr.Markdown("### Institute details\nThese appear in the header of every page of the question paper.",
+                    elem_classes="sec")
+        with gr.Row():
+            with gr.Column(scale=3):
+                inst_name = gr.Textbox(label="Institute name", placeholder="e.g. Greenfield Public School")
+                inst_address = gr.Textbox(label="Address", placeholder="Street, city, country")
+                with gr.Row():
+                    inst_phone = gr.Textbox(label="Phone", placeholder="e.g. 051-1234567")
+                    inst_email = gr.Textbox(label="Email", placeholder="e.g. info@school.edu")
+            with gr.Column(scale=2):
+                logo_img = gr.Image(label="Institute logo (optional)", type="filepath",
+                                    sources=["upload"], height=210)
+        letterhead = gr.HTML(letterhead_html(institute_profile()))
+
+        def refresh_letterhead(n, a, p, e, logo):
+            try:
+                return letterhead_html(institute_profile(n, a, p, e, logo))
+            except ValueError:
+                return letterhead_html(institute_profile(n, a, p, e))
+        lh_inputs = [inst_name, inst_address, inst_phone, inst_email, logo_img]
+        for comp in lh_inputs:
+            comp.change(refresh_letterhead, lh_inputs, letterhead, show_progress="hidden")
+
+        gr.Markdown("### Study material\nUpload a **PDF or Word (.docx)** chapter or notes. Extracted text is limited "
+                    "to about 16,000 characters per request to avoid Groq rate-limit errors.", elem_classes="sec")
         with gr.Row():
             source = gr.File(label="Study material (PDF or DOCX)", file_types=[".pdf", ".docx"], type="filepath")
             with gr.Column():
                 api_key = gr.Textbox(label="Groq API key (optional if configured in environment)", type="password")
                 model = gr.Textbox(label="Model", value=DEFAULT_MODEL)
                 extra = gr.Textbox(label="Additional instructions (optional)", lines=3)
-        gr.Markdown("### Paper details")
+
+        gr.Markdown("### Paper details", elem_classes="sec")
         with gr.Row():
             class_name = gr.Textbox(label="Class name (e.g. 8)", placeholder="8")
             teacher_name = gr.Textbox(label="Teacher name", placeholder="Teacher name")
             subject_name = gr.Textbox(label="Subject name", placeholder="Leave blank to auto-detect")
-        gr.Markdown("### Paper pattern")
+
+        gr.Markdown("### Paper pattern\nCompulsory questions cannot exceed the number of questions in a section. "
+                    "Total marks count only the questions to be attempted.", elem_classes="sec")
         with gr.Row():
             mcq_n = gr.Number(label="Section A: Number of MCQs", value=10, precision=0, minimum=0)
             mcq_c = gr.Number(label="Compulsory MCQs", value=10, precision=0, minimum=0, maximum=10)
@@ -759,8 +943,6 @@ def run_gradio():
             long_n = gr.Number(label="Section C: Number of long questions", value=4, precision=0, minimum=0)
             long_c = gr.Number(label="Compulsory long questions", value=3, precision=0, minimum=0, maximum=4)
             long_m = gr.Number(label="Marks per long question", value=5, minimum=0)
-        gr.Markdown("Compulsory questions cannot exceed the number of questions in that section. "
-                    "Total marks count only the questions to be attempted.")
 
         def cap(n, c):
             """Keep 'compulsory' within the section's total question count."""
@@ -769,64 +951,67 @@ def run_gradio():
             return gr.update(maximum=n, value=min(c, n))
         for n_box, c_box in ((mcq_n, mcq_c), (short_n, short_c), (long_n, long_c)):
             n_box.change(cap, [n_box, c_box], c_box)
-        generate = gr.Button("Generate Question Paper", variant="primary")
+
+        generate = gr.Button("Generate question paper", variant="primary", size="lg")
         status = gr.Markdown()
-        gr.Markdown("### Question paper preview")
+        gr.Markdown("### Question paper preview", elem_classes="sec")
         preview = gr.HTML()
         pdf_file = gr.File(label="Download question paper PDF")
-        def go(f, key, a, m, sn, sm, ln, lm, mod, ins, cls, teacher, subj, ac, sc, lc):
+
+        def go(f, key, a, m, sn, sm, ln, lm, mod, ins, cls, teacher, subj, ac, sc, lc,
+               i_name, i_addr, i_phone, i_email, i_logo):
             try:
                 paper = generate_question_paper(f, int(a), float(m), int(sn), float(sm),
                                                 int(ln), float(lm), key, mod, ins,
                                                 cls, teacher, subj,
-                                                int(ac or 0), int(sc or 0), int(lc or 0))
+                                                int(ac or 0), int(sc or 0), int(lc or 0),
+                                                institute_name=i_name, address=i_addr,
+                                                phone=i_phone, email=i_email, logo_file=i_logo)
                 pdf = create_pdf(paper)
                 return "Question paper generated successfully.", pdf_preview_html(pdf), pdf
             except Exception as e:
                 return f"**Error:** {e}", "", None
         generate.click(go, [source, api_key, mcq_n, mcq_m, short_n, short_m, long_n, long_m, model, extra,
-                        class_name, teacher_name, subject_name,
-                        mcq_c, short_c, long_c],
+                            class_name, teacher_name, subject_name,
+                            mcq_c, short_c, long_c,
+                            inst_name, inst_address, inst_phone, inst_email, logo_img],
                        [status, preview, pdf_file])
     demo.launch(
         share=True,
         auth=check_credentials,
-        auth_message=f"{INSTITUTE}\nAI Question Paper Generator — authorised access only. "
-                     "Please sign in with your username and password.",
+        auth_message=f"{APP_TITLE}\nAuthorised access only. Please sign in with your username and password.",
     )
 
 
 def streamlit_login() -> bool:
-    """Elegant sign-in page. Returns True once the user is authenticated."""
+    """Sign-in page. Returns True once the user is authenticated."""
     if st.session_state.get("authenticated"):
         return True
 
-    logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
     st.markdown(f"""
     <style>
-    .stApp {{background:linear-gradient(135deg,#f8f3ea 0%,#eaf1f5 52%,#d9e6ee 100%);
-             background-attachment:fixed;}}
+    {FONT_IMPORT}
+    .stApp {{background:#f2f5f8;}}
     header[data-testid="stHeader"], footer {{background:transparent;visibility:hidden;}}
     .block-container {{max-width:1180px;padding-top:3.5rem;}}
-    .login-brand {{text-align:center;margin-bottom:18px;}}
-    .login-brand h1 {{color:#173b57;font-size:1.75rem;font-weight:750;margin:10px 0 4px;letter-spacing:.3px;}}
-    .login-brand p {{color:#627789;margin:0;font-size:.92rem;}}
-    .login-rule {{width:64px;height:3px;background:#c19a52;border-radius:3px;margin:12px auto 0;}}
-    div[data-testid="stForm"] {{background:rgba(255,255,255,.94);border:1px solid #dfe6ea;
-             border-radius:20px;padding:30px 30px 22px;
-             box-shadow:0 18px 44px rgba(15,44,67,.16);border-top:4px solid #c19a52;}}
-    div[data-testid="stForm"] h3 {{color:#173b57;text-align:center;margin:0 0 2px;}}
+    .login-brand {{text-align:center;margin-bottom:20px;}}
+    .login-brand h1 {{font-family:'Source Serif 4',Georgia,serif;color:#14293d;font-size:1.9rem;
+                      font-weight:700;margin:12px 0 4px;}}
+    .login-brand p {{color:#5b6f80;margin:0;font-size:.95rem;}}
+    div[data-testid="stForm"] {{background:#fff;border:1px solid #dbe4ea;border-radius:14px;
+             padding:28px 28px 20px;border-top:4px solid #c19a52;box-shadow:0 12px 32px rgba(20,41,61,.10);}}
+    div[data-testid="stForm"] h3 {{font-family:'Source Serif 4',Georgia,serif;color:#14293d;text-align:center;margin:0 0 2px;}}
     .login-sub {{text-align:center;color:#6b7c8a;font-size:.88rem;margin-bottom:14px;}}
     div[data-testid="stForm"] button[kind="primaryFormSubmit"],
-    div[data-testid="stForm"] button[kind="primary"] {{background:linear-gradient(120deg,#12344d,#1b6685);
-             border:0;border-radius:10px;color:#fff;font-weight:650;padding:.6rem 1rem;}}
+    div[data-testid="stForm"] button[kind="primary"] {{background:#14293d;border:0;border-radius:8px;
+             color:#fff;font-weight:600;padding:.6rem 1rem;}}
+    div[data-testid="stForm"] button:hover {{background:#1b6685;}}
     .login-foot {{text-align:center;color:#7d8c99;font-size:.78rem;margin-top:16px;}}
     </style>
     <div class="login-brand">
-      <img src="{logo_uri}" alt="PakAngels AI logo" width="84">
-      <h1>{INSTITUTE}</h1>
-      <p>AI Question Paper Generator</p>
-      <div class="login-rule"></div>
+      <img src="{_logo_uri()}" alt="App logo" width="72">
+      <h1>{APP_TITLE}</h1>
+      <p>Create print-ready exam papers from your course material</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -861,39 +1046,54 @@ def streamlit_login() -> bool:
     return False
 
 
+STREAMLIT_CSS = f"""
+<style>
+{SHARED_CSS}
+html, body, .stApp, [class*="css"] {{font-family:'Inter',system-ui,sans-serif;}}
+.stApp {{background:#f2f5f8;}}
+header[data-testid="stHeader"] {{background:transparent;}}
+section[data-testid="stSidebar"] {{background:#e8eef3;border-right:1px solid #d3dde5;}}
+.block-container {{max-width:1120px;padding-top:1.6rem;padding-bottom:3rem;}}
+.pa-hero {{display:flex;align-items:center;gap:20px;background:#14293d;border-radius:14px;
+           padding:24px 30px;margin-bottom:22px;border-left:6px solid #c19a52;}}
+.pa-hero img {{width:64px;height:64px;flex:none;}}
+.pa-hero h1 {{font-family:'Source Serif 4',Georgia,serif;color:#fff;font-size:2rem;font-weight:700;
+              margin:0 0 4px;padding:0;line-height:1.2;}}
+.pa-hero p {{color:#c9d6e2;margin:0;font-size:.95rem;}}
+.sec-title {{font-family:'Source Serif 4',Georgia,serif;color:#173b57;font-size:1.2rem;font-weight:600;margin:0;}}
+.sec-sub {{color:#5b6f80;font-size:.88rem;margin:2px 0 12px;}}
+.sec-label {{color:#173b57;font-weight:600;font-size:.95rem;margin-bottom:6px;
+             padding-bottom:6px;border-bottom:2px solid #2c7894;}}
+div[data-testid="stVerticalBlockBorderWrapper"] {{background:#fff;border-color:#dbe4ea;border-radius:12px;}}
+div.stButton > button[kind="primary"] {{background:#14293d;border:0;border-radius:8px;color:#fff;
+             font-weight:600;padding:.7rem 1.8rem;}}
+div.stButton > button[kind="primary"]:hover:not(:disabled) {{background:#1b6685;}}
+div.stButton > button[kind="primary"]:disabled {{background:#b9c5cf;color:#fff;}}
+div[data-testid="stFileUploader"] section {{background:#f7fafc;border:1px dashed #9fb4c4;border-radius:10px;}}
+div[data-testid="stMetric"] {{background:#f7fafc;border:1px solid #dbe4ea;border-radius:10px;padding:12px 16px;}}
+div[data-testid="stMetricLabel"] p {{color:#5b6f80;}}
+div[data-testid="stMetricValue"] {{color:#14293d;font-family:'Source Serif 4',Georgia,serif;}}
+</style>
+"""
+
+
+def _section(title: str, sub: str = ""):
+    st.markdown(f'<div class="sec-title">{title}</div><div class="sec-sub">{sub}</div>',
+                unsafe_allow_html=True)
+
+
 def run_streamlit():
-    st.set_page_config(page_title="AI Question Paper Generator", page_icon="🧠", layout="wide")
+    st.set_page_config(page_title=APP_TITLE, page_icon="🧠", layout="wide")
     if not streamlit_login():
         st.stop()
-    logo_uri = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode("utf-8")).decode("ascii")
-    st.markdown(f"""
-    <style>
-    .stApp {{background:linear-gradient(135deg,#f8f3ea 0%,#eaf1f5 52%,#d9e6ee 100%);
-             background-attachment:fixed;}}
-    header[data-testid="stHeader"] {{background:transparent;}}
-    section[data-testid="stSidebar"] {{background:linear-gradient(180deg,#eef3f6,#e2ebf1);
-             border-right:1px solid #cfdbe3;}}
-    .block-container {{max-width:1180px;padding-top:2rem;padding-bottom:3rem;}}
-    .pa-hero {{background:linear-gradient(120deg,#0f2c43,#1b6685);border-radius:18px;
-               padding:26px 28px;text-align:center;color:#fff;margin-bottom:22px;
-               border-bottom:4px solid #c19a52;box-shadow:0 10px 28px rgba(15,44,67,.22);}}
-    .pa-hero h1 {{color:#fff;font-size:2rem;font-weight:750;margin:8px 0 3px;letter-spacing:.4px;}}
-    .pa-hero p {{color:#e3d3ad;margin:0;font-size:0.95rem;}}
-    h2, h3 {{color:#173b57;}}
-    div.stButton > button[kind="primary"] {{background:linear-gradient(120deg,#12344d,#1b6685);
-             border:0;border-radius:10px;color:#fff;font-weight:650;padding:0.65rem 1.4rem;}}
-    div[data-testid="stFileUploader"] {{background:rgba(255,255,255,.75);border:1px solid #d3dee5;
-             border-radius:12px;padding:8px;}}
-    div[data-testid="stTextInput"] input, div[data-testid="stNumberInput"] input {{
-             background:rgba(255,255,255,.9);}}
-    </style>
+    st.markdown(STREAMLIT_CSS + f"""
     <div class="pa-hero">
-      <img src="{logo_uri}" alt="PakAngels AI logo" width="76">
-      <h1>{INSTITUTE}</h1>
-      <p>{ADDRESS}<br>Phone# {PHONE} &nbsp;|&nbsp; {EMAIL}<br>AI Question Paper Generator</p>
+      <img src="{_logo_uri()}" alt="App logo">
+      <div><h1>{APP_TITLE}</h1>
+      <p>Turn your course material into a print-ready exam paper with your institute's own letterhead.</p></div>
     </div>
     """, unsafe_allow_html=True)
-    st.write("Upload course material, define the paper pattern, and generate a downloadable PDF question paper. The app limits extracted source text to approximately 16,000 characters per request to avoid Groq rate-limit errors.")
+
     with st.sidebar:
         if st.button("Sign out", use_container_width=True):
             st.session_state.clear()
@@ -903,44 +1103,87 @@ def run_streamlit():
         model = st.text_input("Model name", value=DEFAULT_MODEL)
         extra = st.text_area("Additional instructions", placeholder="e.g. Suitable for Grade 8; use simple language.")
         st.caption("Keep your API key private. Do not put it in public source code.")
-    uploaded = st.file_uploader("Upload study material", type=["pdf", "docx"])
-    st.subheader("Paper details")
-    d1, d2, d3 = st.columns(3)
-    with d1:
-        class_name = st.text_input("Class name", placeholder="e.g. 8")
-    with d2:
-        teacher_name = st.text_input("Teacher name")
-    with d3:
-        subject_name = st.text_input("Subject name", placeholder="Leave blank to auto-detect")
-    st.subheader("Question paper pattern")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.markdown("**Section A — MCQs**")
-        mcq_n = st.number_input("Number of MCQs", min_value=0, value=10, step=1)
-        mcq_c = st.number_input("Compulsory MCQs", min_value=0, max_value=int(mcq_n),
-                                value=int(mcq_n), step=1,
-                                help="Cannot exceed the number of MCQs.")
-        mcq_m = st.number_input("Marks per MCQ", min_value=0.0, value=1.0, step=0.5)
-    with c2:
-        st.markdown("**Section B — Short questions**")
-        short_n = st.number_input("Number of short questions", min_value=0, value=7, step=1)
-        short_c = st.number_input("Compulsory short questions", min_value=0, max_value=int(short_n),
-                                  value=min(6, int(short_n)), step=1,
-                                  help="Cannot exceed the number of short questions.")
-        short_m = st.number_input("Marks per short question", min_value=0.0, value=2.0, step=0.5)
-    with c3:
-        st.markdown("**Section C — Long questions**")
-        long_n = st.number_input("Number of long questions", min_value=0, value=4, step=1)
-        long_c = st.number_input("Compulsory long questions", min_value=0, max_value=int(long_n),
-                                 value=min(3, int(long_n)), step=1,
-                                 help="Cannot exceed the number of long questions.")
-        long_m = st.number_input("Marks per long question", min_value=0.0, value=5.0, step=0.5)
 
-    total = mcq_c*mcq_m + short_c*short_m + long_c*long_m
-    st.info(f"Compulsory to attempt: Section A {int(mcq_c)} of {int(mcq_n)}  |  "
-            f"Section B {int(short_c)} of {int(short_n)}  |  Section C {int(long_c)} of {int(long_n)}\n\n"
-            f"Total marks: {total:g}  |  Passing marks (40%): {passing_marks(total)}")
-    if st.button("Generate Question Paper", type="primary", disabled=uploaded is None):
+    # --- Institute details -------------------------------------------------
+    with st.container(border=True):
+        _section("Institute details", "These appear in the header of every page of the question paper.")
+        left, right = st.columns([3, 2], gap="large")
+        with left:
+            inst_name = st.text_input("Institute name", placeholder="e.g. Greenfield Public School")
+            inst_address = st.text_input("Address", placeholder="Street, city, country")
+            p1, p2 = st.columns(2)
+            with p1:
+                inst_phone = st.text_input("Phone", placeholder="e.g. 051-1234567")
+            with p2:
+                inst_email = st.text_input("Email", placeholder="e.g. info@school.edu")
+        with right:
+            logo_up = st.file_uploader("Institute logo (optional)", type=["png", "jpg", "jpeg", "webp"],
+                                       help="A square or wide image under 5 MB works best. Without a logo, "
+                                            "a monogram of the institute's initials is used.")
+        logo_bytes = logo_up.getvalue() if logo_up is not None else None
+        try:
+            preview_inst = institute_profile(inst_name, inst_address, inst_phone, inst_email, logo_bytes)
+        except ValueError as e:
+            st.warning(str(e))
+            preview_inst = institute_profile(inst_name, inst_address, inst_phone, inst_email)
+        st.markdown('<div class="sec-sub" style="margin:6px 0 6px">Letterhead preview</div>', unsafe_allow_html=True)
+        st.markdown(letterhead_html(preview_inst), unsafe_allow_html=True)
+
+    # --- Study material ----------------------------------------------------
+    with st.container(border=True):
+        _section("Study material",
+                 "Upload a PDF or Word chapter or notes. Extracted text is limited to about 16,000 "
+                 "characters per request to avoid Groq rate-limit errors.")
+        uploaded = st.file_uploader("Upload study material", type=["pdf", "docx"],
+                                    label_visibility="collapsed")
+
+    # --- Paper details -----------------------------------------------------
+    with st.container(border=True):
+        _section("Paper details")
+        d1, d2, d3 = st.columns(3)
+        with d1:
+            class_name = st.text_input("Class name", placeholder="e.g. 8")
+        with d2:
+            teacher_name = st.text_input("Teacher name")
+        with d3:
+            subject_name = st.text_input("Subject name", placeholder="Leave blank to auto-detect")
+
+    # --- Pattern -----------------------------------------------------------
+    with st.container(border=True):
+        _section("Question paper pattern",
+                 "Compulsory questions cannot exceed the number of questions in a section.")
+        c1, c2, c3 = st.columns(3, gap="large")
+        with c1:
+            st.markdown('<div class="sec-label">Section A: MCQs</div>', unsafe_allow_html=True)
+            mcq_n = st.number_input("Number of MCQs", min_value=0, value=10, step=1)
+            mcq_c = st.number_input("Compulsory MCQs", min_value=0, max_value=int(mcq_n),
+                                    value=int(mcq_n), step=1,
+                                    help="Cannot exceed the number of MCQs.")
+            mcq_m = st.number_input("Marks per MCQ", min_value=0.0, value=1.0, step=0.5)
+        with c2:
+            st.markdown('<div class="sec-label">Section B: Short questions</div>', unsafe_allow_html=True)
+            short_n = st.number_input("Number of short questions", min_value=0, value=7, step=1)
+            short_c = st.number_input("Compulsory short questions", min_value=0, max_value=int(short_n),
+                                      value=min(6, int(short_n)), step=1,
+                                      help="Cannot exceed the number of short questions.")
+            short_m = st.number_input("Marks per short question", min_value=0.0, value=2.0, step=0.5)
+        with c3:
+            st.markdown('<div class="sec-label">Section C: Long questions</div>', unsafe_allow_html=True)
+            long_n = st.number_input("Number of long questions", min_value=0, value=4, step=1)
+            long_c = st.number_input("Compulsory long questions", min_value=0, max_value=int(long_n),
+                                     value=min(3, int(long_n)), step=1,
+                                     help="Cannot exceed the number of long questions.")
+            long_m = st.number_input("Marks per long question", min_value=0.0, value=5.0, step=0.5)
+
+        total = mcq_c*mcq_m + short_c*short_m + long_c*long_m
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Total marks", f"{total:g}")
+        m2.metric("Passing marks (40%)", passing_marks(total))
+        m3.metric("Questions to attempt", int(mcq_c + short_c + long_c))
+        st.caption(f"Compulsory to attempt: Section A {int(mcq_c)} of {int(mcq_n)}  |  "
+                   f"Section B {int(short_c)} of {int(short_n)}  |  Section C {int(long_c)} of {int(long_n)}")
+
+    if st.button("Generate question paper", type="primary", disabled=uploaded is None):
         try:
             with st.spinner("Reading study material and generating questions..."):
                 # Save Streamlit upload to a temporary file for shared parser.
@@ -952,7 +1195,10 @@ def run_streamlit():
                     paper = generate_question_paper(temp_input, mcq_n, mcq_m, short_n,
                                                     short_m, long_n, long_m, api_key, model, extra,
                                                     class_name, teacher_name, subject_name,
-                                                    int(mcq_c), int(short_c), int(long_c))
+                                                    int(mcq_c), int(short_c), int(long_c),
+                                                    institute_name=inst_name, address=inst_address,
+                                                    phone=inst_phone, email=inst_email,
+                                                    logo_file=logo_bytes)
                     pdf_path = create_pdf(paper)
                 finally:
                     try:
@@ -960,6 +1206,7 @@ def run_streamlit():
                     except OSError:
                         pass
             st.session_state["paper_text"] = paper_to_text(paper)
+            st.session_state["paper_slug"] = file_slug(paper["_config"]["institute"]["name"])
             with open(pdf_path, "rb") as f:
                 st.session_state["paper_pdf"] = f.read()
             st.session_state["paper_pages"] = pdf_to_page_images(pdf_path)
@@ -968,23 +1215,25 @@ def run_streamlit():
             st.error(str(e))
 
     if "paper_text" in st.session_state:
-        st.subheader("Question paper preview")
-        d1, d2, _ = st.columns([1, 1, 2])
-        with d1:
-            st.download_button("Download question paper (PDF)", data=st.session_state["paper_pdf"],
-                               file_name="PakAngels_AI_Question_Paper.pdf", mime="application/pdf")
-        with d2:
-            st.download_button("Download editable text copy", data=st.session_state["paper_text"],
-                               file_name="PakAngels_AI_Question_Paper.txt", mime="text/plain")
-        pages = st.session_state.get("paper_pages") or []
-        if pages:
-            st.caption("This is the exact PDF you will download.")
-            _, mid, _ = st.columns([1, 3, 1])
-            with mid:
-                for img in pages:
-                    st.image(img, width=780)
-        else:
-            st.warning(PREVIEW_HELP)
+        slug = st.session_state.get("paper_slug", "Institute")
+        with st.container(border=True):
+            _section("Question paper preview")
+            d1, d2, _ = st.columns([1, 1, 2])
+            with d1:
+                st.download_button("Download question paper (PDF)", data=st.session_state["paper_pdf"],
+                                   file_name=f"{slug}_Question_Paper.pdf", mime="application/pdf")
+            with d2:
+                st.download_button("Download editable text copy", data=st.session_state["paper_text"],
+                                   file_name=f"{slug}_Question_Paper.txt", mime="text/plain")
+            pages = st.session_state.get("paper_pages") or []
+            if pages:
+                st.caption("This is the exact PDF you will download.")
+                _, mid, _ = st.columns([1, 3, 1])
+                with mid:
+                    for img in pages:
+                        st.image(img, width=780)
+            else:
+                st.warning(PREVIEW_HELP)
 
 
 if __name__ == "__main__":
