@@ -943,13 +943,13 @@ def run_gradio():
             mcq_c = gr.Number(label="Compulsory MCQs", value=10, precision=0, minimum=0, maximum=10)
             mcq_m = gr.Number(label="Marks per MCQ", value=1, minimum=0)
         with gr.Row():
-            short_n = gr.Number(label="Section B: Number of short questions", value=7, precision=0, minimum=0)
-            short_c = gr.Number(label="Compulsory short questions", value=6, precision=0, minimum=0, maximum=7)
-            short_m = gr.Number(label="Marks per short question", value=2, minimum=0)
+            short_n = gr.Number(label="Section B: Number of short questions", value=5, precision=0, minimum=0)
+            short_c = gr.Number(label="Compulsory short questions", value=5, precision=0, minimum=0, maximum=5)
+            short_m = gr.Number(label="Marks per short question", value=4, minimum=0)
         with gr.Row():
-            long_n = gr.Number(label="Section C: Number of long questions", value=4, precision=0, minimum=0)
-            long_c = gr.Number(label="Compulsory long questions", value=3, precision=0, minimum=0, maximum=4)
-            long_m = gr.Number(label="Marks per long question", value=5, minimum=0)
+            long_n = gr.Number(label="Section C: Number of long questions", value=2, precision=0, minimum=0)
+            long_c = gr.Number(label="Compulsory long questions", value=2, precision=0, minimum=0, maximum=2)
+            long_m = gr.Number(label="Marks per long question", value=10, minimum=0)
 
         def cap(n, c):
             """Keep 'compulsory' within the section's total question count."""
@@ -1172,18 +1172,18 @@ def run_streamlit():
             mcq_m = st.number_input("Marks per MCQ", min_value=0.0, value=1.0, step=0.5)
         with c2:
             st.markdown('<div class="sec-label">Section B: Short questions</div>', unsafe_allow_html=True)
-            short_n = st.number_input("Number of short questions", min_value=0, value=7, step=1)
+            short_n = st.number_input("Number of short questions", min_value=0, value=5, step=1)
             short_c = st.number_input("Compulsory short questions", min_value=0, max_value=int(short_n),
-                                      value=min(6, int(short_n)), step=1,
+                                      value=min(5, int(short_n)), step=1,
                                       help="Cannot exceed the number of short questions.")
-            short_m = st.number_input("Marks per short question", min_value=0.0, value=2.0, step=0.5)
+            short_m = st.number_input("Marks per short question", min_value=0.0, value=4.0, step=0.5)
         with c3:
             st.markdown('<div class="sec-label">Section C: Long questions</div>', unsafe_allow_html=True)
-            long_n = st.number_input("Number of long questions", min_value=0, value=4, step=1)
+            long_n = st.number_input("Number of long questions", min_value=0, value=2, step=1)
             long_c = st.number_input("Compulsory long questions", min_value=0, max_value=int(long_n),
-                                     value=min(3, int(long_n)), step=1,
+                                     value=min(2, int(long_n)), step=1,
                                      help="Cannot exceed the number of long questions.")
-            long_m = st.number_input("Marks per long question", min_value=0.0, value=5.0, step=0.5)
+            long_m = st.number_input("Marks per long question", min_value=0.0, value=10.0, step=0.5)
 
         total = mcq_c*mcq_m + short_c*short_m + long_c*long_m
         m1, m2, m3 = st.columns(3)
