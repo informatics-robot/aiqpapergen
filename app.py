@@ -1008,12 +1008,14 @@ def streamlit_login() -> bool:
     div[data-testid="stForm"] button:hover {{background:#1b6685;}}
     .login-foot {{text-align:center;color:#7d8c99;font-size:.78rem;margin-top:16px;}}
     </style>
-    <div class="login-brand">
-      <img src="{_logo_uri()}" alt="App logo" width="72">
-      <h1>{APP_TITLE}</h1>
-      <p>Create print-ready exam papers from your course material</p>
-    </div>
     """, unsafe_allow_html=True)
+    st.markdown(
+        '<div class="login-brand">'
+        f'<img src="{_logo_uri()}" alt="App logo" width="72">'
+        f'<h1>{APP_TITLE}</h1>'
+        '<p>Create print-ready exam papers from your course material</p>'
+        '</div>',
+        unsafe_allow_html=True)
 
     _, mid, _ = st.columns([1, 1.15, 1])
     with mid:
@@ -1086,13 +1088,14 @@ def run_streamlit():
     st.set_page_config(page_title=APP_TITLE, page_icon="🧠", layout="wide")
     if not streamlit_login():
         st.stop()
-    st.markdown(STREAMLIT_CSS + f"""
-    <div class="pa-hero">
-      <img src="{_logo_uri()}" alt="App logo">
-      <div><h1>{APP_TITLE}</h1>
-      <p>Turn your course material into a print-ready exam paper with your institute's own letterhead.</p></div>
-    </div>
-    """, unsafe_allow_html=True)
+    st.markdown(STREAMLIT_CSS, unsafe_allow_html=True)
+    st.markdown(
+        '<div class="pa-hero">'
+        f'<img src="{_logo_uri()}" alt="App logo">'
+        f'<div><h1>{APP_TITLE}</h1>'
+        "<p>Turn your course material into a print-ready exam paper with your institute's own letterhead.</p></div>"
+        '</div>',
+        unsafe_allow_html=True)
 
     with st.sidebar:
         if st.button("Sign out", use_container_width=True):
