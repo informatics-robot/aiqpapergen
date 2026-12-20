@@ -48,6 +48,12 @@ from xml.sax.saxutils import escape
 
 
 APP_TITLE = "AI-Powered Question Paper Generator"
+
+# Pre-filled institute details for quick testing. Users can edit or clear them.
+DEFAULT_INSTITUTE_NAME = "PakAngels Institute of AI Training"
+DEFAULT_ADDRESS = "F-6/4, Islamabad, Pakistan"
+DEFAULT_PHONE = "051-1234567"
+DEFAULT_EMAIL = "pakangels@gmail.com"
 DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 
@@ -895,15 +901,16 @@ def run_gradio():
                     elem_classes="sec")
         with gr.Row():
             with gr.Column(scale=3):
-                inst_name = gr.Textbox(label="Institute name", placeholder="e.g. Greenfield Public School")
-                inst_address = gr.Textbox(label="Address", placeholder="Street, city, country")
+                inst_name = gr.Textbox(label="Institute name", value=DEFAULT_INSTITUTE_NAME, placeholder="e.g. Greenfield Public School")
+                inst_address = gr.Textbox(label="Address", value=DEFAULT_ADDRESS, placeholder="Street, city, country")
                 with gr.Row():
-                    inst_phone = gr.Textbox(label="Phone", placeholder="e.g. 051-1234567")
-                    inst_email = gr.Textbox(label="Email", placeholder="e.g. info@school.edu")
+                    inst_phone = gr.Textbox(label="Phone", value=DEFAULT_PHONE, placeholder="e.g. 051-1234567")
+                    inst_email = gr.Textbox(label="Email", value=DEFAULT_EMAIL, placeholder="e.g. info@school.edu")
             with gr.Column(scale=2):
                 logo_img = gr.Image(label="Institute logo (optional)", type="filepath",
                                     sources=["upload"], height=210)
-        letterhead = gr.HTML(letterhead_html(institute_profile()))
+        letterhead = gr.HTML(letterhead_html(institute_profile(
+            DEFAULT_INSTITUTE_NAME, DEFAULT_ADDRESS, DEFAULT_PHONE, DEFAULT_EMAIL)))
 
         def refresh_letterhead(n, a, p, e, logo):
             try:
@@ -1112,13 +1119,13 @@ def run_streamlit():
         _section("Institute details", "These appear in the header of every page of the question paper.")
         left, right = st.columns([3, 2], gap="large")
         with left:
-            inst_name = st.text_input("Institute name", placeholder="e.g. Greenfield Public School")
-            inst_address = st.text_input("Address", placeholder="Street, city, country")
+            inst_name = st.text_input("Institute name", value=DEFAULT_INSTITUTE_NAME, placeholder="e.g. Greenfield Public School")
+            inst_address = st.text_input("Address", value=DEFAULT_ADDRESS, placeholder="Street, city, country")
             p1, p2 = st.columns(2)
             with p1:
-                inst_phone = st.text_input("Phone", placeholder="e.g. 051-1234567")
+                inst_phone = st.text_input("Phone", value=DEFAULT_PHONE, placeholder="e.g. 051-1234567")
             with p2:
-                inst_email = st.text_input("Email", placeholder="e.g. info@school.edu")
+                inst_email = st.text_input("Email", value=DEFAULT_EMAIL, placeholder="e.g. info@school.edu")
         with right:
             logo_up = st.file_uploader("Institute logo (optional)", type=["png", "jpg", "jpeg", "webp"],
                                        help="A square or wide image under 5 MB works best. Without a logo, "
