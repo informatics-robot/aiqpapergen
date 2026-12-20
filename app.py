@@ -50,7 +50,7 @@ from xml.sax.saxutils import escape
 APP_TITLE = "AI-Powered Question Paper Generator"
 
 # Pre-filled institute details for quick testing. Users can edit or clear them.
-DEFAULT_INSTITUTE_NAME = "PakAngels Institute of AI Training"
+DEFAULT_INSTITUTE_NAME = "PakAngels Institute of Artificial Intelligence"
 DEFAULT_ADDRESS = "F-6/4, Islamabad, Pakistan"
 DEFAULT_PHONE = "051-1234567"
 DEFAULT_EMAIL = "pakangels@gmail.com"
